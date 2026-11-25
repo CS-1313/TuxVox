@@ -358,8 +358,7 @@ class WaylandPortal:
                 "TuxVox was not granted keyboard simulation access. "
                 "Inline Mode cannot function without this permission.\n\n"
                 "Transcribed text will be placed in the TuxVox panel "
-                "instead.  You can retry from Settings → Experimental → "
-                "Output Mode."
+                "instead.  You can retry from Settings → Inline Mode."
             ),
         )
         dialog.add_response("ok", "OK")

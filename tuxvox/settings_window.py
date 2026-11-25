@@ -91,7 +91,7 @@ class SettingsWindow(Adw.PreferencesWindow):
         self.set_default_size(500, 700)
         self.set_search_enabled(False)
 
-        self._config = config or Config()
+        self._config = config or getattr(parent, "_config", None) or Config()
         self._config.load()
 
         self._test_stream: sd.InputStream | None = None
@@ -400,8 +400,8 @@ class SettingsWindow(Adw.PreferencesWindow):
         self._history_path_row.set_visible(self._config.get("save_history"))
         history_group.add(self._history_path_row)
 
-        # ── Experimental Mode section ──
-        self._build_experimental_section(page)
+        # ── Inline Mode section ──
+        self._build_inline_mode_section(page)
 
     # ── Page: Catchwords ──────────────────────────────────────────────
 
@@ -1044,112 +1044,46 @@ class SettingsWindow(Adw.PreferencesWindow):
             Gdk.CURRENT_TIME,
         )
 
-    # ── Experimental Mode Section ─────────────────────────────────────
+    # ── Inline Mode Section ───────────────────────────────────────────
 
-    def _build_experimental_section(self, page: Adw.PreferencesPage) -> None:
-        """Build the Experimental Mode settings section."""
-        exp_group = Adw.PreferencesGroup(
-            title="\u2697\ufe0f  Experimental Features",
+    def _build_inline_mode_section(self, page: Adw.PreferencesPage) -> None:
+        """Build the Inline Mode settings section."""
+        inline_group = Adw.PreferencesGroup(
+            title="Inline Mode",
             description=(
-                "These features are in testing and may not work perfectly on "
-                "all systems. They can be turned off at any time to instantly "
-                "return to standard mode \u2014 nothing is permanently changed."
+                "Dictate directly into any focused application from anywhere on "
+                "your desktop using a global keyboard shortcut."
             ),
         )
-        page.add(exp_group)
+        page.add(inline_group)
 
-        # Privacy note for experimental mode
-        exp_privacy_row = Adw.ActionRow(
-            title="\U0001f512 Fully offline even in Experimental Mode",
-            subtitle=(
-                "Your voice is never sent anywhere, even when typing into "
-                "other apps. Inline typing works entirely through your "
-                "computer's own input system."
-            ),
-        )
-        exp_privacy_row.set_sensitive(False)
-        exp_group.add(exp_privacy_row)
+        inline_active = bool(self._config.get("inline_mode"))
 
         # Main toggle
-        self._exp_toggle = Adw.SwitchRow(
-            title="Enable Experimental Mode",
-            subtitle="Unlocks Global Hotkey and Inline Typing features.",
+        self._inline_toggle = Adw.SwitchRow(
+            title="Enable Inline Mode",
+            subtitle=(
+                "Types transcribed text straight into your active window. "
+                "Requires a one-time system permission on Linux."
+            ),
         )
-        self._exp_toggle.set_active(self._config.get("experimental_mode") or False)
-        self._exp_toggle.connect("notify::active", self._on_experimental_toggled)
-        exp_group.add(self._exp_toggle)
+        self._inline_toggle.set_active(inline_active)
+        self._inline_toggle.connect("notify::active", self._on_inline_mode_toggled)
+        inline_group.add(self._inline_toggle)
 
         # Revealer for sub-settings (animated expand/collapse)
-        self._exp_revealer = Gtk.Revealer(
+        self._inline_revealer = Gtk.Revealer(
             transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
             transition_duration=300,
-            reveal_child=self._config.get("experimental_mode") or False,
+            reveal_child=inline_active,
         )
 
-        exp_sub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        inline_sub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
-        # ── Output Mode sub-group ──
-        output_group = Adw.PreferencesGroup(title="Output Mode")
-
-        # Panel mode radio
-        self._panel_check = Gtk.CheckButton()
-        panel_row = Adw.ActionRow(
-            title="Panel Mode",
-            subtitle=(
-                "Text appears in TuxVox as usual. "
-                "You copy and paste it yourself. The most stable option."
-            ),
-        )
-        panel_row.add_prefix(self._panel_check)
-        panel_row.set_activatable_widget(self._panel_check)
-        output_group.add(panel_row)
-
-        # Inline mode radio
-        self._inline_check = Gtk.CheckButton(group=self._panel_check)
-        inline_row = Adw.ActionRow(
-            title="Inline Mode  \u2697\ufe0f",
-            subtitle=(
-                "Text is typed directly into whatever app you are using "
-                "when you press the hotkey. Requires a one-time system "
-                "permission on modern Linux desktops."
-            ),
-        )
-        inline_row.add_prefix(self._inline_check)
-        inline_row.set_activatable_widget(self._inline_check)
-        output_group.add(inline_row)
-
-        # Setup command row for Inline Mode permissions
-        setup_row = Adw.ActionRow(
-            title="Inline Typing Permissions",
-            subtitle="View terminal command to configure /dev/uinput access",
-        )
-        view_cmd_btn = Gtk.Button(
-            label="View Command",
-            valign=Gtk.Align.CENTER,
-        )
-        view_cmd_btn.connect("clicked", self._on_view_uinput_setup_clicked)
-        setup_row.add_suffix(view_cmd_btn)
-        setup_row.set_activatable_widget(view_cmd_btn)
-        output_group.add(setup_row)
-
-        # Set current selection
-        current_mode = self._config.get("output_mode") or "panel"
-        if current_mode == "inline":
-            self._inline_check.set_active(True)
-        else:
-            self._panel_check.set_active(True)
-
-        self._panel_check.connect("toggled", self._on_output_mode_changed)
-
-        exp_sub_box.append(output_group)
-
-        # ── Global Hotkey sub-group ──
-        hotkey_group = Adw.PreferencesGroup(
-            title="Global Hotkey",
+        sub_group = Adw.PreferencesGroup(
             description=(
-                "Press this key combination from any app to start recording "
-                "without switching to TuxVox. Press it again to stop, or "
-                "speak and it will stop after a short silence."
+                "Press this shortcut from any app to start recording, then "
+                "press it again to stop and type."
             ),
         )
 
@@ -1165,49 +1099,51 @@ class SettingsWindow(Adw.PreferencesWindow):
         change_btn.connect("clicked", self._on_change_hotkey_clicked)
         self._hotkey_row.add_suffix(change_btn)
         self._hotkey_row.set_activatable_widget(change_btn)
-        hotkey_group.add(self._hotkey_row)
+        sub_group.add(self._hotkey_row)
 
-        exp_sub_box.append(hotkey_group)
+        # Setup command row for Inline Mode permissions
+        setup_row = Adw.ActionRow(
+            title="Inline Typing Permissions",
+            subtitle="View terminal command to configure /dev/uinput access",
+        )
+        view_cmd_btn = Gtk.Button(
+            label="View Command",
+            valign=Gtk.Align.CENTER,
+        )
+        view_cmd_btn.connect("clicked", self._on_view_uinput_setup_clicked)
+        setup_row.add_suffix(view_cmd_btn)
+        setup_row.set_activatable_widget(view_cmd_btn)
+        sub_group.add(setup_row)
 
-        self._exp_revealer.set_child(exp_sub_box)
+        inline_sub_box.append(sub_group)
+
+        self._inline_revealer.set_child(inline_sub_box)
         # Wrap revealer in a group so it fits in the PreferencesPage
         revealer_group = Adw.PreferencesGroup()
-        revealer_group.add(self._exp_revealer)
+        revealer_group.add(self._inline_revealer)
         page.add(revealer_group)
 
-    def _on_experimental_toggled(self, switch: Adw.SwitchRow, _pspec) -> None:
-        """Handle Experimental Mode toggle."""
-        active = switch.get_active()
-        self._config.set("experimental_mode", active)
-        self._exp_revealer.set_reveal_child(active)
+    def _on_inline_mode_toggled(self, switch: Adw.SwitchRow, _pspec) -> None:
+        """Handle Inline Mode toggle."""
+        import os
 
-        if not active:
-            # Show toast notification
-            toast = Adw.Toast.new(
-                "Experimental features disabled. TuxVox has returned to standard mode."
-            )
+        active = switch.get_active()
+        self._config.set("inline_mode", active)
+        self._inline_revealer.set_reveal_child(active)
+
+        if active:
+            if not os.access("/dev/uinput", os.W_OK):
+                self._show_uinput_setup_dialog(required=True)
+        else:
+            toast = Adw.Toast.new("Inline Mode disabled.")
             toast.set_timeout(3)
             self.add_toast(toast)
 
-        logger.info("Experimental mode %s.", "enabled" if active else "disabled")
+        logger.info("Inline mode %s.", "enabled" if active else "disabled")
 
         parent = self.get_transient_for()
-        if parent and hasattr(parent, "toggle_experimental_mode"):
-            parent.toggle_experimental_mode(active)
-
-    def _on_output_mode_changed(self, _check: Gtk.CheckButton) -> None:
-        """Handle output mode radio button change."""
-        if self._panel_check.get_active():
-            self._config.set("output_mode", "panel")
-            logger.info("Output mode changed to: panel")
-        else:
-            self._config.set("output_mode", "inline")
-            logger.info("Output mode changed to: inline")
-
-            import os
-
-            if not os.access("/dev/uinput", os.W_OK):
-                self._show_uinput_setup_dialog(required=True)
+        if parent and hasattr(parent, "toggle_inline_mode"):
+            parent.toggle_inline_mode(active)
 
     def _on_view_uinput_setup_clicked(self, _button: Gtk.Button) -> None:
         """Show the uinput setup command dialog."""
@@ -1386,8 +1322,8 @@ class SettingsWindow(Adw.PreferencesWindow):
         logger.info("Global hotkey changed to: %s", hotkey_str)
 
         parent = self.get_transient_for()
-        if parent and hasattr(parent, "_experimental_manager") and parent._experimental_manager:
-            parent._experimental_manager.hotkey_mgr.change_hotkey(hotkey_str)
+        if parent and hasattr(parent, "_inline_manager") and parent._inline_manager:
+            parent._inline_manager.hotkey_mgr.change_hotkey(hotkey_str)
 
         # Close the capture dialog
         if hasattr(self, "_capture_dialog") and self._capture_dialog:

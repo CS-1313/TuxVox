@@ -11,14 +11,14 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Inline typing module for TuxVox experimental mode.
+"""Inline typing module for TuxVox Inline Mode.
 
 Saves the currently focused window *before* the TuxVox overlay
 appears, then restores focus and types the transcribed text into that
 window.  Two backends are supported:
 
 * **X11** — uses ``xdotool`` via :mod:`subprocess`.
-* **Wayland** — delegates to :class:`~tuxvox.experimental.wayland_portal.WaylandPortal`.
+* **Wayland** — delegates to :class:`~tuxvox.inline.wayland_portal.WaylandPortal`.
 
 On any failure the caller receives an error message and can fall back to
 panel mode.  This module will never crash.
@@ -61,7 +61,7 @@ class InlineTyper:
 
     Args:
         wayland_portal: An optional
-            :class:`~tuxvox.experimental.wayland_portal.WaylandPortal`
+            :class:`~tuxvox.inline.wayland_portal.WaylandPortal`
             instance.  Required for Wayland support.
     """
 
@@ -76,7 +76,7 @@ class InlineTyper:
         # Wayland, typing into whichever window currently holds focus.
         self._uinput: Any = None
         try:
-            from tuxvox.experimental.evdev_input import UinputTyper
+            from tuxvox.inline.evdev_input import UinputTyper
 
             typer = UinputTyper()
             if typer.is_available():

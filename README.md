@@ -20,6 +20,7 @@ TuxVox lets you quickly dictate text and paste it into any application. It uses 
 ## ✨ Features
 
 - **One-click recording** — single button to start/stop recording from your microphone
+- **Inline Mode & Global Hotkey** — press a shortcut from anywhere to dictate directly into your active window on both X11 and Wayland
 - **Typewriter text output** — transcribed text flows in word-by-word with a smooth streaming effect
 - **Additive editor** — each transcription appends to the previous text; edit freely
 - **Clean-slate architecture** — the transcription engine is fully destroyed and rebuilt between each use, preventing state bleed and crashes
@@ -85,6 +86,7 @@ Access settings via the gear icon in the header bar:
 | **Include Punctuation** | Toggle Whisper's automatic punctuation, and optionally enable Custom Catchwords. |
 | **Catchwords** | Define custom voice macros (e.g., "exclamation point" → "!") or text snippets (e.g., "my email" → "you@example.com"). |
 | **Save Transcriptions** | Optionally save to daily text files |
+| **Inline Mode** | Toggle global hotkey dictation to type directly into any focused app (`Ctrl+Shift+L` by default, customizable via **Record Shortcut**) |
 
 ### Model Comparison
 
@@ -99,9 +101,9 @@ Access settings via the gear icon in the header bar:
 
 Use **"Recommend Best Model for My Computer"** in Settings to get a personalized suggestion.
 
-## 🧪 Experimental Mode — Global Hotkey & Inline Typing
+## ⌨️ Inline Mode — Global Hotkey & Direct Typing
 
-Experimental Mode lets you dictate into **any** application from anywhere on
+Inline Mode lets you dictate into **any** application from anywhere on
 your desktop: press a global hotkey, speak, press it again, and the
 transcribed text is typed directly into whatever window you were using (e.g.
 a text editor, browser, or chat app). It works on both X11 and **Wayland**
@@ -156,12 +158,11 @@ membership, so the same one-time step enables both halves of the feature.
 
 ### Using it
 
-1. Open **Settings → Experimental** and enable **Experimental Mode**.
-2. Set your **Output Mode** to **Inline** and choose a **Global Hotkey**
-   (default `Ctrl+Shift+L`).
-3. Click into any application where you want to type.
-4. Press the hotkey — you'll hear the **start** chime. Speak.
-5. Press the hotkey again — you'll hear the **stop** chime, then the
+1. Open **Settings** and turn on **Enable Inline Mode** (and optionally
+   customize your **Record Shortcut** — default `Ctrl+Shift+L`).
+2. Click into any application where you want to type.
+3. Press the hotkey — you'll hear the **start** chime. Speak.
+4. Press the hotkey again — you'll hear the **stop** chime, then the
    **complete** chime once the text has been typed into your app.
 
 > **Tip:** Avoid choosing a hotkey that clashes with a common system or app
@@ -194,7 +195,7 @@ TuxVox saves your preferences in your configuration folder. To wipe this data:
 rm -rf ~/.config/tuxvox
 ```
 
-**3. Remove Experimental Mode permissions (Optional):**
+**3. Remove Inline Mode permissions (Optional):**
 If you ran the `setup-uinput.sh` script to enable inline typing, you can remove the permissions it created:
 ```bash
 sudo rm /etc/udev/rules.d/99-tuxvox-uinput.rules

@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Enable inline typing for TuxVox experimental mode.
+# Enable inline typing for TuxVox Inline Mode.
 #
 # TuxVox types transcribed text by injecting key events through
 # /dev/uinput. By default that device is owned by root and not writable by

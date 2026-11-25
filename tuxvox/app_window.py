@@ -72,24 +72,24 @@ class AppWindow(Adw.ApplicationWindow):
 
             GLib.idle_add(show_onboarding_dialog, self, on_settings)
 
-        # Handle experimental mode
-        self._experimental_manager = None
-        if self._config.get("experimental_mode"):
-            self.toggle_experimental_mode(True)
+        # Handle Inline Mode
+        self._inline_manager = None
+        if self._config.get("inline_mode"):
+            self.toggle_inline_mode(True)
 
-    def toggle_experimental_mode(self, active: bool) -> None:
-        """Enable or disable experimental features."""
+    def toggle_inline_mode(self, active: bool) -> None:
+        """Enable or disable Inline Mode features."""
         if active:
-            if not self._experimental_manager:
-                from tuxvox.experimental import ExperimentalManager
+            if not self._inline_manager:
+                from tuxvox.inline import InlineManager
 
-                self._experimental_manager = ExperimentalManager(
+                self._inline_manager = InlineManager(
                     config=self._config, app_window=self, app=self.get_application()
                 )
-            self._experimental_manager.enable()
+            self._inline_manager.enable()
         else:
-            if self._experimental_manager:
-                self._experimental_manager.disable()
+            if self._inline_manager:
+                self._inline_manager.disable()
 
     # ── UI Construction ──────────────────────────────────────────────
 
@@ -623,12 +623,12 @@ class AppWindow(Adw.ApplicationWindow):
         text = self._text_buffer.get_text(start, end, True)
         self.save_transcription_history(text, mode="Panel Mode")
 
-    # ── Public API for experimental mode ────────────────────────────
+    # ── Public API for Inline Mode fallback ─────────────────────────
 
     def append_transcription_text(self, text: str, mode: str = "Panel Mode") -> None:
-        """Append transcribed text to the editor (used by ExperimentalManager).
+        """Append transcribed text to the editor (used by InlineManager fallback).
 
-        This is the public entry point for the experimental hotkey pipeline
+        This is the public entry point for the inline hotkey pipeline
         to add text to the editor without going through the full internal
         streaming pipeline.
         """
@@ -648,7 +648,7 @@ class AppWindow(Adw.ApplicationWindow):
         self._text_view.scroll_to_iter(insert_iter, 0.0, False, 0.0, 1.0)
 
         self._set_status_ready()
-        logger.info("Text appended via experimental hotkey pipeline.")
+        logger.info("Text appended via inline hotkey fallback pipeline.")
         self.save_transcription_history(text, mode=mode)
 
     def flash_taskbar(self) -> None:
@@ -671,7 +671,7 @@ class AppWindow(Adw.ApplicationWindow):
 
     def do_close_request(self) -> bool:
         """Handle window close request — may keep running in background."""
-        if self._config.get("experimental_mode") and self._config.get("background_on_close"):
+        if self._config.get("inline_mode") and self._config.get("background_on_close"):
             self._show_close_dialog()
             return True  # Prevent default close
         return False  # Allow normal close

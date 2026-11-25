@@ -11,7 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Low-level evdev/uinput backend for TuxVox experimental mode.
+"""Low-level evdev/uinput backend for TuxVox Inline Mode.
 
 This module provides two compositor-independent capabilities that work on
 GNOME Wayland (where ``pynput`` and ``xdotool`` fail):

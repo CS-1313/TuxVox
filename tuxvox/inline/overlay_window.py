@@ -11,7 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Floating overlay window for TuxVox experimental mode.
+"""Floating overlay window for TuxVox Inline Mode.
 
 Displays a small, non-intrusive status indicator at the bottom-centre of
 the screen.  The overlay never steals focus (critical for inline mode)

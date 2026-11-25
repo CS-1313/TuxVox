@@ -11,10 +11,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Experimental Mode orchestration for TuxVox.
+"""Inline Mode orchestration for TuxVox.
 
-Contains the ExperimentalManager which ties together global hotkeys,
-overlay UI, and inline typing.
+Contains the InlineManager which ties together global hotkeys,
+overlay error/fallback UI, audio chimes, and inline typing.
 """
 
 from __future__ import annotations
@@ -29,11 +29,10 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, GLib
 
-from tuxvox.experimental.hotkey_manager import HotkeyManager
-from tuxvox.experimental.inline_typer import InlineTyper
-from tuxvox.experimental.overlay_window import OverlayWindow
-from tuxvox.experimental.tray_icon import TrayIcon
-from tuxvox.experimental import chime
+from tuxvox.inline.hotkey_manager import HotkeyManager
+from tuxvox.inline.inline_typer import InlineTyper
+from tuxvox.inline.overlay_window import OverlayWindow
+from tuxvox.inline import chime
 from tuxvox.logger import logger
 
 if TYPE_CHECKING:
@@ -41,46 +40,36 @@ if TYPE_CHECKING:
     from tuxvox.config import Config
 
 
-class ExperimentalManager:
-    """Orchestrates experimental features (global hotkey, inline typing)."""
+class InlineManager:
+    """Orchestrates Inline Mode features (global hotkey, inline typing)."""
 
     def __init__(self, config: Config, app_window: AppWindow, app: Adw.Application) -> None:
-        """Initialise the ExperimentalManager."""
+        """Initialise the InlineManager."""
         self._config = config
         self._app_window = app_window
         self._app = app
 
         self.hotkey_mgr = HotkeyManager()
-        from tuxvox.experimental.wayland_portal import WaylandPortal
+        from tuxvox.inline.wayland_portal import WaylandPortal
 
         self.wayland_portal = WaylandPortal(self._config)
         self.inline_typer = InlineTyper(self.wayland_portal)
 
         self.overlay: OverlayWindow | None = None
-        self.tray_icon: TrayIcon | None = None
 
         self.enabled = False
 
     def enable(self) -> None:
-        """Enable experimental features, registering hotkeys and showing tray icon."""
+        """Enable Inline Mode, registering the global hotkey."""
         if self.enabled:
             return
 
-        logger.info("Enabling experimental mode.")
+        logger.info("Enabling Inline Mode.")
         self.enabled = True
 
         # Initialize UI components
         if not self.overlay:
             self.overlay = OverlayWindow()
-
-        if not self.tray_icon:
-            self.tray_icon = TrayIcon(
-                on_open=self._on_tray_open,
-                on_disable=self._on_tray_disable,
-                on_quit=self._on_tray_quit,
-            )
-
-        self.tray_icon.show()
 
         # Register hotkey
         hotkey = self._config.get("global_hotkey")
@@ -89,25 +78,21 @@ class ExperimentalManager:
             if err:
                 logger.error(f"Failed to register hotkey: {err}")
 
-        # Warn early if inline output is configured but no typing backend is
-        # available, so the user knows to run the setup script.
-        if self._config.get("output_mode") == "inline":
-            ok, msg = self.inline_typer.inline_backend_status()
-            if not ok:
-                logger.warning("Inline typing unavailable: %s", msg)
+        # Warn early if no inline typing backend is available, so the user
+        # knows to run the setup script.
+        ok, msg = self.inline_typer.inline_backend_status()
+        if not ok:
+            logger.warning("Inline typing unavailable: %s", msg)
 
     def disable(self) -> None:
-        """Disable experimental features, unregistering hotkeys and hiding tray icon."""
+        """Disable Inline Mode, unregistering hotkeys and hiding overlay."""
         if not self.enabled:
             return
 
-        logger.info("Disabling experimental mode.")
+        logger.info("Disabling Inline Mode.")
         self.enabled = False
 
         self.hotkey_mgr.unregister()
-
-        if self.tray_icon:
-            self.tray_icon.hide()
 
         if self.overlay:
             self.overlay.hide_overlay()
@@ -118,22 +103,6 @@ class ExperimentalManager:
         if self.overlay:
             self.overlay.destroy()
             self.overlay = None
-        self.tray_icon = None
-
-    # -- Tray callbacks --------------------------------------------------------
-
-    def _on_tray_open(self) -> None:
-        GLib.idle_add(self._app_window.present)
-
-    def _on_tray_disable(self) -> None:
-        GLib.idle_add(self._app_window.present)
-        GLib.idle_add(self._config.set, "experimental_mode", False)
-        # We don't disable ourselves here; the settings window UI handles the toggle
-        # and we assume main.py or app_window listens to config changes, or we just call disable
-        GLib.idle_add(self.disable)
-
-    def _on_tray_quit(self) -> None:
-        GLib.idle_add(self._app.quit)
 
     # -- Hotkey trigger flow --------------------------------------------------
 
@@ -154,10 +123,7 @@ class ExperimentalManager:
             # Stop recording
             self._app_window._is_recording = False
             chime.play("stop")
-            inline = self._config.get("output_mode") == "inline"
             self.overlay.set_state("transcribing")
-            if not inline:
-                self.overlay.show_overlay()
 
             try:
                 audio_path = self._app_window._recorder.stop()
@@ -176,11 +142,9 @@ class ExperimentalManager:
                 GLib.timeout_add(2000, self.overlay.hide_overlay)
         else:
             # Start recording
-            inline = self._config.get("output_mode") == "inline"
-            if inline:
-                success, err_msg = self.inline_typer.save_focused_window()
-                if not success:
-                    logger.warning(f"Failed to save focused window: {err_msg}")
+            success, err_msg = self.inline_typer.save_focused_window()
+            if not success:
+                logger.warning(f"Failed to save focused window: {err_msg}")
 
             try:
                 mic = self._config.get("microphone")
@@ -193,8 +157,6 @@ class ExperimentalManager:
                 # window steals focus from the target app on Wayland, which
                 # would send the typed text nowhere. Audio chimes provide
                 # feedback instead.
-                if not inline:
-                    self.overlay.show_overlay()
 
             except Exception as e:
                 logger.error(f"Failed to start recording via hotkey: {e}")
@@ -252,33 +214,22 @@ class ExperimentalManager:
             GLib.timeout_add(2000, self.overlay.hide_overlay)
             return False
 
-        output_mode = self._config.get("output_mode")
-
-        if output_mode == "inline":
-            text_to_type = text + " "
-            success, err_msg = self.inline_typer.type_text(text_to_type)
-            if not success:
-                logger.warning(f"Inline typing failed, falling back to panel: {err_msg}")
-                chime.play("error")
-                self._app_window.append_transcription_text(text, mode="Panel Mode")
-                self._app_window.flash_taskbar()
-                self.overlay.set_state("done_panel")
-                self.overlay.show_overlay()
-                GLib.timeout_add(1500, self.overlay.hide_overlay)
-            else:
-                # Success: text was typed into the focused app. Do NOT show
-                # the overlay (it would steal focus). A chime confirms it.
-                chime.play("done")
-                self._app_window.save_transcription_history(text, mode="Inline Mode")
-            return False
-        else:
-            chime.play("done")
+        text_to_type = text + " "
+        success, err_msg = self.inline_typer.type_text(text_to_type)
+        if not success:
+            logger.warning(f"Inline typing failed, falling back to panel: {err_msg}")
+            chime.play("error")
             self._app_window.append_transcription_text(text, mode="Panel Mode")
             self._app_window.flash_taskbar()
             self.overlay.set_state("done_panel")
             self.overlay.show_overlay()
             GLib.timeout_add(1500, self.overlay.hide_overlay)
-            return False
+        else:
+            # Success: text was typed into the focused app. Do NOT show
+            # the overlay (it would steal focus). A chime confirms it.
+            chime.play("done")
+            self._app_window.save_transcription_history(text, mode="Inline Mode")
+        return False
 
     def _on_transcription_error(self, message: str) -> bool:
         """Handle transcription error on the main thread."""

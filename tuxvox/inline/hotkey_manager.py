@@ -11,7 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Global hotkey manager for TuxVox experimental mode.
+"""Global hotkey manager for TuxVox Inline Mode.
 
 Uses :mod:`pynput.keyboard` to listen for a user-defined keyboard
 shortcut and fire a callback when all keys in the combination are held
@@ -164,7 +164,7 @@ class HotkeyManager:
         Returns ``None`` on success, or an error/unavailability message.
         """
         try:
-            from tuxvox.experimental.evdev_input import EvdevHotkeyListener
+            from tuxvox.inline.evdev_input import EvdevHotkeyListener
         except Exception as exc:  # pragma: no cover - import guard
             return f"evdev module import failed: {exc}"
 

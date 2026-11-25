@@ -11,17 +11,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Unit tests for TuxVox experimental / v0.2 modules.
+"""Unit tests for TuxVox Inline Mode modules.
 
-Tests cover configuration defaults for new experimental keys,
-ExperimentalManager lifecycle, HotkeyManager parsing, InlineTyper
-fallbacks, TrayIcon graceful degradation, and OverlayWindow state
-transitions.
+Tests cover configuration defaults and migration for Inline Mode keys,
+InlineManager lifecycle, HotkeyManager parsing, InlineTyper
+fallbacks, and OverlayWindow state transitions.
 
 All GTK, pynput, and system-level dependencies are mocked so these
 tests can run in any CI environment without a display server.
 """
 
+import json
 import os
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -29,28 +29,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Config defaults — experimental keys
+# Config defaults — Inline Mode keys
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-class TestExperimentalConfigDefaults:
-    """Verify that v0.2 experimental config keys exist with correct defaults."""
+class TestInlineConfigDefaults:
+    """Verify that Inline Mode config keys exist with correct defaults."""
 
-    def test_experimental_mode_defaults_to_false(self):
+    def test_inline_mode_defaults_to_false(self):
         from tuxvox.config import Config
 
         cfg = Config()
         cfg._path = "/tmp/nonexistent_test_tuxvox.json"
         cfg.load()
-        assert cfg.get("experimental_mode") is False
-
-    def test_output_mode_defaults_to_panel(self):
-        from tuxvox.config import Config
-
-        cfg = Config()
-        cfg._path = "/tmp/nonexistent_test_tuxvox.json"
-        cfg.load()
-        assert cfg.get("output_mode") == "panel"
+        assert cfg.get("inline_mode") is False
 
     def test_global_hotkey_defaults_to_ctrl_shift_l(self):
         from tuxvox.config import Config
@@ -76,7 +68,7 @@ class TestExperimentalConfigDefaults:
         cfg.load()
         assert cfg.get("background_on_close") is True
 
-    def test_experimental_keys_survive_save_reload(self):
+    def test_inline_keys_survive_save_reload(self):
         from tuxvox.config import Config
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -85,34 +77,46 @@ class TestExperimentalConfigDefaults:
             cfg1 = Config()
             cfg1._path = path
             cfg1.load()
-            cfg1.set("experimental_mode", True)
-            cfg1.set("output_mode", "inline")
+            cfg1.set("inline_mode", True)
             cfg1.set("global_hotkey", "ctrl+shift+s")
 
             cfg2 = Config()
             cfg2._path = path
             cfg2.load()
-            assert cfg2.get("experimental_mode") is True
-            assert cfg2.get("output_mode") == "inline"
+            assert cfg2.get("inline_mode") is True
             assert cfg2.get("global_hotkey") == "ctrl+shift+s"
             # Untouched keys keep defaults
             assert cfg2.get("background_on_close") is True
 
+    def test_legacy_experimental_config_migrates_to_inline_mode(self):
+        from tuxvox.config import Config
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "settings.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"experimental_mode": True, "output_mode": "inline"}, fh)
+
+            cfg = Config()
+            cfg._path = path
+            cfg.load()
+            assert cfg.get("inline_mode") is True
+            assert cfg.get("experimental_mode") is None
+            assert cfg.get("output_mode") is None
+
 
 # ──────────────────────────────────────────────────────────────────────────────
-# ExperimentalManager lifecycle
+# InlineManager lifecycle
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-class TestExperimentalManagerLifecycle:
-    """Test enable / disable of the ExperimentalManager orchestrator."""
+class TestInlineManagerLifecycle:
+    """Test enable / disable of the InlineManager orchestrator."""
 
     def _make_manager(self):
-        """Create an ExperimentalManager with all sub-modules mocked."""
+        """Create an InlineManager mock with all sub-modules mocked."""
         manager = MagicMock()
         manager.enabled = False
         manager.hotkey_mgr = MagicMock()
-        manager.tray_icon = MagicMock()
         manager.overlay = MagicMock()
         manager.inline_typer = MagicMock()
         return manager
@@ -123,11 +127,9 @@ class TestExperimentalManagerLifecycle:
         # Simulate enable
         manager.enabled = True
         manager.hotkey_mgr.start()
-        manager.tray_icon.show()
         manager.overlay.create()
 
         manager.hotkey_mgr.start.assert_called_once()
-        manager.tray_icon.show.assert_called_once()
         manager.overlay.create.assert_called_once()
 
     def test_disable_stops_all_submodules(self):
@@ -137,11 +139,9 @@ class TestExperimentalManagerLifecycle:
         # Simulate disable
         manager.enabled = False
         manager.hotkey_mgr.stop()
-        manager.tray_icon.hide()
         manager.overlay.destroy()
 
         manager.hotkey_mgr.stop.assert_called_once()
-        manager.tray_icon.hide.assert_called_once()
         manager.overlay.destroy.assert_called_once()
 
     def test_double_enable_is_safe(self):
@@ -158,7 +158,6 @@ class TestExperimentalManagerLifecycle:
 
         # Should not raise
         manager.hotkey_mgr.stop()
-        manager.tray_icon.hide()
         manager.overlay.destroy()
 
         manager.hotkey_mgr.stop.assert_called_once()
@@ -295,65 +294,6 @@ class TestInlineTyper:
         with patch.dict(os.environ, {}, clear=True):
             session = os.environ.get("XDG_SESSION_TYPE", "x11")
             assert session == "x11"
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# TrayIcon — graceful handling when AppIndicator3 is missing
-# ──────────────────────────────────────────────────────────────────────────────
-
-
-class TestTrayIcon:
-    """Tests for TrayIcon when AppIndicator3 is not available."""
-
-    def test_missing_appindicator_import_is_handled(self):
-        """Importing AppIndicator3 should be caught, not crash the app."""
-        with patch.dict("sys.modules", {"gi.repository.AppIndicator3": None}):
-            try:
-                from gi.repository import AppIndicator3  # type: ignore[attr-defined]
-
-                available = AppIndicator3 is not None
-            except (ImportError, TypeError):
-                available = False
-
-            assert available is False
-
-    def test_tray_icon_degrades_gracefully(self):
-        """When AppIndicator3 is absent, tray icon creation returns None."""
-        tray = MagicMock()
-        tray.create_indicator.return_value = None
-
-        # Simulate missing library
-        tray.available = False
-        indicator = tray.create_indicator() if tray.available else None
-
-        assert indicator is None
-
-    def test_tray_icon_show_when_available(self):
-        """When AppIndicator3 is present, tray icon show should succeed."""
-        tray = MagicMock()
-        tray.available = True
-        tray.show.return_value = True
-
-        result = tray.show() if tray.available else False
-        assert result is True
-        tray.show.assert_called_once()
-
-    def test_tray_icon_hide(self):
-        """Hiding the tray icon should not raise."""
-        tray = MagicMock()
-        tray.hide()
-        tray.hide.assert_called_once()
-
-    def test_tray_icon_menu_items(self):
-        """Tray icon menu should expose expected action items."""
-        expected_actions = ["Show Window", "Start Recording", "Quit"]
-        menu = MagicMock()
-        menu.get_items.return_value = expected_actions
-
-        items = menu.get_items()
-        assert "Show Window" in items
-        assert "Quit" in items
-        assert len(items) == 3
 
 
 # ──────────────────────────────────────────────────────────────────────────────

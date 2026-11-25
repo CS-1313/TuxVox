@@ -11,7 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Audio chime feedback for TuxVox experimental mode.
+"""Audio chime feedback for TuxVox Inline Mode.
 
 Plays short, non-blocking event sounds so the user gets clear cues for
 dictation start/stop without needing to look at (or focus) a window.  This

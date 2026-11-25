@@ -50,9 +50,8 @@ _DEFAULTS: dict[str, Any] = {
     "history_path": os.path.expanduser("~/Documents/TuxVox"),
     "diagnostic_logs": False,
     "paragraph_mode": True,
-    # v0.2 — Experimental Mode keys
-    "experimental_mode": False,
-    "output_mode": "panel",
+    # Inline Mode & background keys
+    "inline_mode": False,
     "global_hotkey": "ctrl+shift+l",
     "inline_wayland_permission_granted": False,
     "background_on_close": True,
@@ -113,6 +112,14 @@ class Config:
                 # Merge: start from defaults so missing keys are filled in.
                 merged = dict(_DEFAULTS)
                 merged.update(loaded)
+
+                # Migrate legacy settings if upgrading from an older config, then drop old keys
+                if "inline_mode" not in loaded:
+                    if loaded.get("experimental_mode") and loaded.get("output_mode") == "inline":
+                        merged["inline_mode"] = True
+                merged.pop("experimental_mode", None)
+                merged.pop("output_mode", None)
+
                 self._data = merged
                 logger.info("Configuration loaded from %s.", self._path)
             except (json.JSONDecodeError, OSError) as exc:
