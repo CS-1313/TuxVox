@@ -271,3 +271,37 @@ class TestPunctuationStripping:
         text = "No punctuation here"
         stripped = re.sub(r"[^\w\s]", "", text)
         assert stripped == text
+
+    def test_catchwords_work_when_punctuation_is_off(self):
+        from tuxvox.transcriber import Transcriber
+
+        cws = [
+            {"phrase": "exclamation point", "replacement": "!", "enabled": True},
+            {"phrase": "colon", "replacement": ":", "enabled": True},
+            {"phrase": "my email", "replacement": "me@example.com", "enabled": True},
+        ]
+        raw = "Hello, exclamation point. Send to, colon my email."
+        out = Transcriber.apply_postprocessing(
+            text=raw,
+            words=[],
+            punctuation=False,
+            catchwords_mode=True,
+            catchwords=cws,
+        )
+        assert out == "Hello! Send to: me@example.com"
+
+    def test_catchwords_with_punctuation_on(self):
+        from tuxvox.transcriber import Transcriber
+
+        cws = [
+            {"phrase": "exclamation point", "replacement": "!", "enabled": True},
+        ]
+        raw = "Awesome, exclamation point."
+        out = Transcriber.apply_postprocessing(
+            text=raw,
+            words=[],
+            punctuation=True,
+            catchwords_mode=True,
+            catchwords=cws,
+        )
+        assert out == "Awesome!"

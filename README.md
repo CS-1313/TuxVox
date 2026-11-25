@@ -13,7 +13,7 @@ TuxVox lets you quickly dictate text and paste it into any application. It uses 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 > **🔒 100% Private & Offline**
-> TuxVox uses a local AI model (OpenAI Whisper) that runs entirely on your computer. Your voice is processed locally, never transmitted to any server, and your voice audio is never stored after transcription is complete. The only network request TuxVox makes is an optional one-time model download. After that, it works with no internet connection — permanently.
+> TuxVox uses a local AI model (OpenAI Whisper) that runs entirely on your computer. Your voice is processed locally, never transmitted to any server, and your voice audio is never stored after transcription is complete. The only network request TuxVox makes is a one-time model download. After that, it works with no internet connection — permanently.
 
 ---
 
@@ -83,8 +83,8 @@ Access settings via the gear icon in the header bar:
 | **Spoken Language** | Set your language or use Auto-Detect |
 | **Text Appearance Speed** | Control the typewriter effect speed |
 | **Show Word Confidence** | Dim uncertain words for accuracy review |
-| **Include Punctuation** | Toggle Whisper's automatic punctuation, and optionally enable Custom Catchwords. |
-| **Catchwords** | Define custom voice macros (e.g., "exclamation point" → "!") or text snippets (e.g., "my email" → "you@example.com"). |
+| **Include Punctuation** | Toggle Whisper's automatic punctuation on or off |
+| **Catchwords** | Enable and define custom voice macros (e.g., "exclamation point" → "!") or text snippets (e.g., "my email" → "you@example.com") in the **Catchwords** tab |
 | **Save Transcriptions** | Optionally save to daily text files |
 | **Inline Mode** | Toggle global hotkey dictation to type directly into any focused app (`Ctrl+Shift+L` by default, customizable via **Record Shortcut**) |
 

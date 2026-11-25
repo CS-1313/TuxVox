@@ -192,36 +192,14 @@ class Transcriber:
                         )
                     )
 
-            # ---- Optionally strip punctuation --------------------------------
-            if not punctuation:
-                text = re.sub(r"[^\w\s]", "", text)
-                for wi in words:
-                    wi.word = re.sub(r"[^\w\s]", "", wi.word)
-            elif catchwords_mode and catchwords:
-                active_cws = [
-                    cw
-                    for cw in catchwords
-                    if cw.get("enabled", True) and cw.get("phrase") and cw.get("replacement")
-                ]
-                active_cws.sort(key=lambda x: len(x["phrase"]), reverse=True)
-
-                for cw in active_cws:
-                    p = cw["phrase"].strip()
-                    r = cw["replacement"]
-
-                    is_pure_punct = bool(re.fullmatch(r"[^\w\s]+", r))
-                    escaped_p = re.escape(p)
-
-                    if is_pure_punct:
-                        # Consume preceding whitespace AND punctuation, and trailing punctuation
-                        pattern = r"(?i)(?:\s|[^\w\s])*(?<!\w)" + escaped_p + r"(?!\w)[^\w\s]*"
-                        escaped_r = r.replace("\\", "\\\\")
-                        text = re.sub(pattern, escaped_r, text)
-                    else:
-                        # Leave preceding whitespace alone, preserve trailing punctuation
-                        pattern = r"(?i)(?<!\w)" + escaped_p + r"(?!\w)([^\w\s]*)"
-                        escaped_r = r.replace("\\", "\\\\")
-                        text = re.sub(pattern, escaped_r + r"\1", text)
+            # ---- Post-process punctuation & Catchwords -----------------------
+            text = self.apply_postprocessing(
+                text=text,
+                words=words,
+                punctuation=punctuation,
+                catchwords_mode=catchwords_mode,
+                catchwords=catchwords,
+            )
 
             logger.info(
                 'Transcription complete (%.2fs): "%s"',
@@ -262,3 +240,49 @@ class Transcriber:
                 del model
             gc.collect()
             logger.info("Model unloaded. gc.collect() called.")
+
+    @staticmethod
+    def apply_postprocessing(
+        text: str,
+        words: list[WordInfo],
+        punctuation: bool = True,
+        catchwords_mode: bool = False,
+        catchwords: list[dict] | None = None,
+    ) -> str:
+        """Apply optional punctuation stripping followed by custom Catchwords."""
+        if not punctuation:
+            text = re.sub(r"[^\w\s]", "", text)
+            for wi in words:
+                wi.word = re.sub(r"[^\w\s]", "", wi.word)
+
+        if catchwords_mode and catchwords:
+            active_cws = [
+                cw
+                for cw in catchwords
+                if cw.get("enabled", True) and cw.get("phrase") and cw.get("replacement")
+            ]
+            active_cws.sort(key=lambda x: len(x["phrase"]), reverse=True)
+
+            for cw in active_cws:
+                p = cw["phrase"].strip()
+                if not punctuation:
+                    p = re.sub(r"[^\w\s]", "", p).strip()
+                if not p:
+                    continue
+                r = cw["replacement"]
+
+                is_pure_punct = bool(re.fullmatch(r"[^\w\s]+", r))
+                escaped_p = re.escape(p)
+
+                if is_pure_punct:
+                    # Consume preceding whitespace AND punctuation, and trailing punctuation
+                    pattern = r"(?i)(?:\s|[^\w\s])*(?<!\w)" + escaped_p + r"(?!\w)[^\w\s]*"
+                    escaped_r = r.replace("\\", "\\\\")
+                    text = re.sub(pattern, escaped_r, text)
+                else:
+                    # Leave preceding whitespace alone, preserve trailing punctuation
+                    pattern = r"(?i)(?<!\w)" + escaped_p + r"(?!\w)([^\w\s]*)"
+                    escaped_r = r.replace("\\", "\\\\")
+                    text = re.sub(pattern, escaped_r + r"\1", text)
+
+        return text

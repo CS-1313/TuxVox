@@ -342,18 +342,6 @@ class SettingsWindow(Adw.PreferencesWindow):
         self._punctuation_switch.connect("notify::active", self._on_punctuation_changed)
         display_group.add(self._punctuation_switch)
 
-        # Catchwords combo row
-        self._catchwords_combo = Adw.ComboRow(
-            title="Punctuation Mode",
-            subtitle="Choose between Whisper's default punctuation or enabling Custom Catchwords.",
-        )
-        cw_model = Gtk.StringList.new(["Whisper", "Whisper + Custom Catchwords"])
-        self._catchwords_combo.set_model(cw_model)
-        self._catchwords_combo.set_selected(1 if self._config.get("catchwords_mode") else 0)
-        self._catchwords_combo.set_visible(self._config.get("punctuation"))
-        self._catchwords_combo.connect("notify::selected", self._on_catchwords_mode_changed)
-        display_group.add(self._catchwords_combo)
-
         # Paragraph Mode toggle
         self._paragraph_mode_switch = Adw.SwitchRow(
             title="Paragraph Mode",
@@ -413,17 +401,27 @@ class SettingsWindow(Adw.PreferencesWindow):
         )
         self.add(self._cw_page)
 
-        # Intro text
-        intro_group = Adw.PreferencesGroup()
-        intro_label = Gtk.Label(
-            label="These are Catchwords that the post-processing looks for and swaps with your respective Replacement Text when Whisper + Custom Catchwords are toggled on, these can range from simple punctuation to macros. These are not case-sensitive to improve the Catchword sensitivity to be registered and replaced.",
-            wrap=True,
-            xalign=0.0,
+        cw_active = bool(self._config.get("catchwords_mode"))
+
+        # Master toggle group
+        toggle_group = Adw.PreferencesGroup(
+            title="Custom Catchwords",
+            description=(
+                "Swap spoken trigger phrases with custom punctuation or text macros "
+                "(not case-sensitive)."
+            ),
         )
-        intro_label.add_css_class("dim-label")
-        intro_label.set_margin_bottom(12)
-        intro_group.add(intro_label)
-        self._cw_page.add(intro_group)
+        self._catchwords_switch = Adw.SwitchRow(
+            title="Enable Custom Catchwords",
+            subtitle=(
+                "Replaces matching spoken phrases after transcription, even when "
+                "Include Punctuation is turned off."
+            ),
+        )
+        self._catchwords_switch.set_active(cw_active)
+        self._catchwords_switch.connect("notify::active", self._on_catchwords_toggled)
+        toggle_group.add(self._catchwords_switch)
+        self._cw_page.add(toggle_group)
 
         # The Catchwords List Group
         self._cw_group = Adw.PreferencesGroup(title="Your Catchwords")
@@ -439,9 +437,19 @@ class SettingsWindow(Adw.PreferencesWindow):
         add_btn.set_margin_top(12)
         add_btn.connect("clicked", self._on_add_catchword_clicked)
 
-        btn_group = Adw.PreferencesGroup()
-        btn_group.add(add_btn)
-        self._cw_page.add(btn_group)
+        self._cw_btn_group = Adw.PreferencesGroup()
+        self._cw_btn_group.add(add_btn)
+        self._cw_page.add(self._cw_btn_group)
+
+        self._update_catchwords_sensitivity(cw_active)
+
+    def _update_catchwords_sensitivity(self, active: bool) -> None:
+        """Dim and disable the catchwords list and add button when toggled off."""
+        opacity = 1.0 if active else 0.5
+        self._cw_group.set_sensitive(active)
+        self._cw_group.set_opacity(opacity)
+        self._cw_btn_group.set_sensitive(active)
+        self._cw_btn_group.set_opacity(opacity)
 
     def _refresh_catchwords_list(self) -> None:
         """Clear and rebuild the catchwords list UI."""
@@ -748,13 +756,13 @@ class SettingsWindow(Adw.PreferencesWindow):
 
     def _on_punctuation_changed(self, switch: Adw.SwitchRow, _pspec) -> None:
         """Handle punctuation toggle change."""
-        active = switch.get_active()
-        self._config.set("punctuation", active)
-        self._catchwords_combo.set_visible(active)
+        self._config.set("punctuation", switch.get_active())
 
-    def _on_catchwords_mode_changed(self, combo: Adw.ComboRow, _pspec) -> None:
-        """Handle Catchwords mode selection."""
-        self._config.set("catchwords_mode", combo.get_selected() == 1)
+    def _on_catchwords_toggled(self, switch: Adw.SwitchRow, _pspec) -> None:
+        """Handle Custom Catchwords master toggle."""
+        active = switch.get_active()
+        self._config.set("catchwords_mode", active)
+        self._update_catchwords_sensitivity(active)
 
     def _on_paragraph_mode_changed(self, switch: Adw.SwitchRow, _pspec) -> None:
         """Handle paragraph mode toggle change."""

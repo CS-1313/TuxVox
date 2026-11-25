@@ -20,7 +20,7 @@
       locally, never transmitted to any server, and your voice audio is
       never stored after transcription is complete. The only network request
       TuxVox makes is
-      an optional one-time model download. After that, it works with no
+      a one-time model download. After that, it works with no
       internet connection — permanently.
     </p>
   </description>
