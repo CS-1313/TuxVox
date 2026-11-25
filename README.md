@@ -206,7 +206,7 @@ sudo udevadm trigger
 
 ## 🐛 Bug Reports
 
-Found a bug? Use the **Help & Diagnostics** section in Settings to copy your diagnostic log (with optional redaction of your speech), then [open an issue on GitHub](https://github.com/CS-1313/TuxVox/issues/new?template=bug_report.md).
+Found a bug? Use the **Update & Help** section in Settings to copy your diagnostic log (with optional redaction of your speech), then [open an issue on GitHub](https://github.com/CS-1313/TuxVox/issues/new?template=bug_report.md).
 
 ## 📄 License
 

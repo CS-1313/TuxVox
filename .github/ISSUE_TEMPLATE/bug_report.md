@@ -23,7 +23,7 @@ A clear and concise description of what the bug is.
 
 **Diagnostic Logs**
 
-In TuxVox, go to **Settings → Help & Diagnostics** to copy your “Full” or “Redacted” diagnostic log, then paste it below.
+In TuxVox, go to **Settings → Update & Help** to copy your “Full” or “Redacted” diagnostic log, then paste it below.
 
 <details><summary>Click to expand logs</summary>
 

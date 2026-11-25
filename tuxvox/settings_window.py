@@ -13,9 +13,10 @@
 
 """Settings / Preferences window for TuxVox.
 
-Uses Adw.PreferencesWindow with two pages:
-  1. General — model selection, input, display, history
-  2. Help & Diagnostics — log copying, bug report link
+Uses Adw.PreferencesWindow with three pages:
+  1. General — model selection, input, display, history, inline mode
+  2. Catchwords — custom voice macros and punctuation
+  3. Update & Help — update instructions, log copying, bug report link
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 import numpy as np
 import sounddevice as sd
 
+from tuxvox import __version__
 from tuxvox.config import Config
 from tuxvox.logger import get_full_log, get_redacted_log, logger
 from tuxvox.recorder import Recorder
@@ -581,15 +583,38 @@ class SettingsWindow(Adw.PreferencesWindow):
 
         win.present()
 
-    # ── Page 2: Help & Diagnostics ────────────────────────────────────
+    # ── Page 3: Update & Help ─────────────────────────────────────────
 
     def _build_diagnostics_page(self) -> None:
-        """Build the Help & Diagnostics preferences page."""
+        """Build the Update & Help preferences page."""
         page = Adw.PreferencesPage(
-            title="Help & Diagnostics",
+            title="Update & Help",
             icon_name="dialog-information-symbolic",
         )
         self.add(page)
+
+        # ── Updates group ──
+        update_group = Adw.PreferencesGroup(
+            title="Updates",
+            description="Pull and install the latest TuxVox updates from GitHub.",
+        )
+        page.add(update_group)
+
+        update_row = Adw.ActionRow(
+            title="🔄  Update TuxVox",
+            subtitle=(
+                f"Current version: v{__version__} — View terminal command "
+                "to download and install the latest updates."
+            ),
+        )
+        view_update_btn = Gtk.Button(
+            label="View Command",
+            valign=Gtk.Align.CENTER,
+        )
+        view_update_btn.connect("clicked", self._on_view_update_clicked)
+        update_row.add_suffix(view_update_btn)
+        update_row.set_activatable_widget(view_update_btn)
+        update_group.add(update_row)
 
         # ── Diagnostic Logs group ──
         log_group = Adw.PreferencesGroup(
@@ -1023,6 +1048,50 @@ class SettingsWindow(Adw.PreferencesWindow):
         return False
 
     # ── Log copying ───────────────────────────────────────────────────
+
+    def _on_view_update_clicked(self, _button: Gtk.Button) -> None:
+        """Show the dialog with instructions and command to update TuxVox."""
+        title = "Update TuxVox"
+        body = (
+            "1. Click Copy Command below.\n"
+            "2. Fully close TuxVox (choose Quit Fully if Inline Mode is on).\n"
+            "3. Open a new terminal window, paste the command, and press Enter — "
+            "TuxVox will update and relaunch automatically."
+        )
+
+        dialog = Adw.AlertDialog.new(title, body)
+
+        command_label = Gtk.Label(
+            label="curl -sSL https://raw.githubusercontent.com/CS-1313/TuxVox/main/install.sh | bash",
+            selectable=True,
+            wrap=True,
+            xalign=0.0,
+        )
+        command_label.add_css_class("card")
+        command_label.add_css_class("dim-label")
+        command_label.set_margin_top(12)
+
+        dialog.set_extra_child(command_label)
+        dialog.add_response("close", "Close")
+        dialog.add_response("copy", "Copy Command")
+        dialog.set_response_appearance("copy", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("copy")
+        dialog.set_close_response("close")
+        dialog.connect("response", self._on_update_dialog_response)
+        dialog.present(self)
+
+    def _on_update_dialog_response(self, _dialog: Adw.AlertDialog, response: str) -> None:
+        """Handle response from the Update TuxVox dialog."""
+        if response == "copy":
+            cmd = (
+                "curl -sSL https://raw.githubusercontent.com/CS-1313/TuxVox/main/install.sh | bash"
+            )
+            clipboard = Gdk.Display.get_default().get_clipboard()
+            clipboard.set(cmd)
+            toast = Adw.Toast.new("Copied update command to clipboard.")
+            toast.set_timeout(3)
+            self.add_toast(toast)
+            logger.info("Copied update command to clipboard.")
 
     def _on_copy_full_log(self, _button: Gtk.Button) -> None:
         """Copy the full diagnostic log to clipboard."""
