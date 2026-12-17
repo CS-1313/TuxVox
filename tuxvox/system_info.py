@@ -13,8 +13,8 @@
 
 """TuxVox system information and model recommendation module.
 
-Detects hardware capabilities and suggests the most appropriate Whisper
-model for the current machine.
+Detects hardware capabilities via ``psutil`` and suggests the most appropriate
+ONNX speech model for the current machine.
 """
 
 from __future__ import annotations
@@ -22,89 +22,37 @@ from __future__ import annotations
 import psutil
 
 from tuxvox.logger import logger
+from tuxvox.models import (
+    SPEECH_MODELS,
+    evaluate_ram_suitability,
+    resolve_speech_model_id,
+)
 
 # ---------------------------------------------------------------------------
-# Model metadata
+# Model metadata (derived from the curated Speech Model Catalog)
 # ---------------------------------------------------------------------------
 
-MODEL_INFO: dict[str, dict[str, str]] = {
-    "tiny": {
-        "name": "Tiny",
-        "display_name": "Tiny — ⚡ Fastest",
-        "internal_name": "tiny",
-        "speed_label": "Fastest",
-        "accuracy_stars": "★★☆☆☆",
-        "ram_usage": "~150 MB",
-        "description": (
-            "The fastest option — great if you want instant results and "
-            "don't mind occasional small errors. Recommended for older "
-            "or lower-powered computers."
-        ),
-    },
-    "base": {
-        "name": "Base",
-        "display_name": "Base — 🚀 Fast",
-        "internal_name": "base",
-        "speed_label": "Fast",
-        "accuracy_stars": "★★★☆☆",
-        "ram_usage": "~300 MB",
-        "description": (
-            "A good balance of speed and accuracy for everyday dictation. "
-            "Works well on modest hardware and handles clear speech reliably."
-        ),
-    },
-    "small": {
-        "name": "Small",
-        "display_name": "Small — 🔄 Balanced",
-        "internal_name": "small",
-        "speed_label": "Balanced",
-        "accuracy_stars": "★★★★☆",
-        "ram_usage": "~500 MB",
-        "description": (
-            "Better accuracy with a moderate speed trade-off. "
-            "Recommended for most users who want reliable transcriptions."
-        ),
-    },
-    "medium": {
-        "name": "Medium",
-        "display_name": "Medium — 🐢 Slower",
-        "internal_name": "medium",
-        "speed_label": "Slower",
-        "accuracy_stars": "★★★★★",
-        "ram_usage": "~1.5 GB",
-        "description": (
-            "A highly accurate option, but takes longer to process. "
-            "Best for computers with 8 GB of RAM or more."
-        ),
-    },
-    "large": {
-        "name": "Large",
-        "display_name": "Large — 🐌 Slow",
-        "internal_name": "large-v2",
-        "speed_label": "Slow",
-        "accuracy_stars": "★★★★★+",
-        "ram_usage": "~3 GB",
-        "description": (
-            "Best overall accuracy. Requires a powerful computer with at "
-            "least 16 GB of RAM. Transcription will take significantly "
-            "longer than smaller models on CPU."
-        ),
-    },
-    "large-v3": {
-        "name": "Large V3",
-        "display_name": "Large V3 — 🐌 Slow",
-        "internal_name": "large-v3",
-        "speed_label": "Slow",
-        "accuracy_stars": "★★★★★+",
-        "ram_usage": "~3 GB",
-        "description": (
-            "The most accurate model available — ideal for professional "
-            "transcription or difficult audio. Requires a powerful computer "
-            "with at least 16 GB of RAM. Transcription will take significantly "
-            "longer than smaller models on CPU."
-        ),
-    },
-}
+
+def _build_model_info() -> dict[str, dict[str, str]]:
+    info: dict[str, dict[str, str]] = {}
+    for model_id, spec in SPEECH_MODELS.items():
+        ram_str = f"~{spec.ram_mb / 1000:.1f} GB" if spec.ram_mb >= 1000 else f"~{spec.ram_mb} MB"
+        info[model_id] = {
+            "name": spec.name,
+            "display_name": f"{spec.name} — {spec.speed_label}",
+            "internal_name": spec.id,
+            "family": spec.family,
+            "speed_label": spec.speed_label,
+            "accuracy_stars": spec.quality_stars,
+            "ram_usage": ram_str,
+            "download_size": f"{spec.download_size_mb} MB",
+            "languages": spec.languages_summary,
+            "description": spec.description,
+        }
+    return info
+
+
+MODEL_INFO: dict[str, dict[str, str]] = _build_model_info()
 
 
 # ---------------------------------------------------------------------------
@@ -131,36 +79,35 @@ def get_system_info() -> dict[str, float | int]:
 
 
 def recommend_model(ram_gb: float, cpu_cores: int) -> tuple[str, str]:
-    """Suggest a Whisper model based on available hardware.
-
-    The recommendation prioritizes transcription speed and system responsiveness,
-    capping the selection at the 'small' model.
+    """Suggest a curated ONNX speech model based on available hardware.
 
     Args:
         ram_gb: Total physical RAM in gigabytes.
         cpu_cores: Number of logical CPU cores.
 
     Returns:
-        A ``(model_name, explanation)`` tuple where *model_name* matches
-        a key in :data:`MODEL_INFO`.
+        A ``(model_id, explanation)`` tuple where *model_id* matches
+        a key in :data:`SPEECH_MODELS` / :data:`MODEL_INFO`.
     """
     if ram_gb < 4 or cpu_cores < 4:
-        model = "tiny"
+        model = "whisper-tiny"
         reason = (
-            f"With {ram_gb:.1f} GB of RAM and {cpu_cores} cores, the Tiny model is the safest "
-            "choice to avoid memory pressure and maintain responsiveness."
+            f"With {ram_gb:.1f} GB of RAM and {cpu_cores} cores, Whisper Tiny "
+            "(or Parakeet 110M for English-only) is the lightest choice to avoid "
+            "memory pressure while keeping dictation responsive."
         )
     elif ram_gb < 16 or cpu_cores < 8:
-        model = "base"
+        model = "whisper-base"
         reason = (
-            f"{ram_gb:.1f} GB RAM and {cpu_cores} cores can comfortably "
-            "run the Base model for fast and reliable transcriptions."
+            f"{ram_gb:.1f} GB RAM and {cpu_cores} cores comfortably run Whisper Base "
+            "for multilingual dictation, or Parakeet Unified 0.6B for fast true-streaming English."
         )
     else:
-        model = "small"
+        model = "parakeet-unified-0.6b-en"
         reason = (
-            f"High-end specifications ({ram_gb:.1f} GB RAM, {cpu_cores} cores) "
-            "are well-suited for the Small model, balancing accuracy and fast performance."
+            f"With {ram_gb:.1f} GB RAM and {cpu_cores} cores, Parakeet Unified 0.6B "
+            "provides top-tier live streaming English accuracy (or choose Whisper Small / "
+            "Parakeet TDT 0.6B v3 for multilingual dictation)."
         )
 
     logger.info("Recommended model: %s (%s).", model, reason)
@@ -173,17 +120,36 @@ def recommend_model(ram_gb: float, cpu_cores: int) -> tuple[str, str]:
 
 
 def get_model_description(model_name: str) -> str:
-    """Return a human-readable description for a Whisper model.
+    """Return a human-readable description for a speech model.
 
-    Args:
-        model_name: A model key (e.g. ``'base'``, ``'large-v3'``).
-
-    Returns:
-        The plain-English description from :data:`MODEL_INFO`, or a
-        fallback string if the model name is unrecognised.
+    Accepts both curated IDs (e.g. ``'whisper-base'``, ``'parakeet-110m-en'``)
+    and legacy keys (e.g. ``'base'``).
     """
     info = MODEL_INFO.get(model_name)
+    if info is None:
+        resolved = resolve_speech_model_id(model_name)
+        if resolved != model_name and model_name in (
+            "tiny",
+            "tiny.en",
+            "base",
+            "small",
+            "medium",
+            "large",
+            "large-v2",
+            "large-v3",
+            "turbo",
+        ):
+            info = MODEL_INFO.get(resolved)
     if info is None:
         logger.warning("Unknown model name: %r", model_name)
         return f"No description available for model '{model_name}'."
     return info["description"]
+
+
+__all__ = [
+    "MODEL_INFO",
+    "evaluate_ram_suitability",
+    "get_model_description",
+    "get_system_info",
+    "recommend_model",
+]

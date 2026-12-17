@@ -39,12 +39,11 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libsndfile1
+          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libsndfile1 python3-evdev
 
       - name: Install Python dependencies
         run: |
-          pip install pytest psutil numpy sounddevice soundfile
-          pip install openai-whisper --extra-index-url https://download.pytorch.org/whl/cpu
+          pip install pytest sherpa-onnx psutil numpy sounddevice soundfile evdev
 
       - name: Run tests
         run: python -m pytest tests/ -v --tb=short

@@ -34,6 +34,8 @@ from tuxvox.inline.inline_typer import InlineTyper
 from tuxvox.inline.overlay_window import OverlayWindow
 from tuxvox.inline import chime
 from tuxvox.logger import logger
+from tuxvox.models import get_speech_model_spec, resolve_speech_model_id
+from tuxvox.recorder import SilenceDetector
 
 if TYPE_CHECKING:
     from tuxvox.app_window import AppWindow
@@ -56,6 +58,7 @@ class InlineManager:
         self.inline_typer = InlineTyper(self.wayland_portal)
 
         self.overlay: OverlayWindow | None = None
+        self._silence_detector: SilenceDetector | None = None
 
         self.enabled = False
 
@@ -110,6 +113,44 @@ class InlineManager:
         """Called by HotkeyManager from a background thread."""
         GLib.idle_add(self._handle_hotkey_main_thread)
 
+    def _on_auto_silence_stop(self) -> bool:
+        """Stop an active inline recording automatically when silence timeout fires."""
+        if (
+            self.enabled
+            and self._app_window._is_recording
+            and not self._app_window._is_transcribing
+        ):
+            logger.info("Inline Mode auto-stopping recording after silence.")
+            self._stop_inline_recording()
+        return False
+
+    def _stop_inline_recording(self) -> None:
+        """Stop recording and dispatch finalized transcription for Inline Mode."""
+        self._app_window._is_recording = False
+        self._silence_detector = None
+        chime.play("stop")
+        if self.overlay:
+            self.overlay.set_state("transcribing")
+
+        try:
+            audio_path = self._app_window._recorder.stop()
+            self._app_window._is_transcribing = True
+            thread = threading.Thread(
+                target=self._transcribe_background,
+                args=(audio_path,),
+                daemon=True,
+            )
+            thread.start()
+        except Exception as e:
+            logger.error(f"Failed to stop recording via hotkey: {e}")
+            self._app_window._is_transcribing = False
+            self._app_window._recorder.cleanup()
+            chime.play("error")
+            if self.overlay:
+                self.overlay.set_state("error", message=str(e))
+                self.overlay.show_overlay()
+                GLib.timeout_add(2000, self.overlay.hide_overlay)
+
     def _handle_hotkey_main_thread(self) -> bool:
         """Process hotkey trigger on the GTK main thread."""
         if not self.enabled or not self.overlay:
@@ -120,27 +161,20 @@ class InlineManager:
             return False
 
         if self._app_window._is_recording:
-            # Stop recording
-            self._app_window._is_recording = False
-            chime.play("stop")
-            self.overlay.set_state("transcribing")
-
-            try:
-                audio_path = self._app_window._recorder.stop()
-                thread = threading.Thread(
-                    target=self._transcribe_background,
-                    args=(audio_path,),
-                    daemon=True,
-                )
-                thread.start()
-            except Exception as e:
-                logger.error(f"Failed to stop recording via hotkey: {e}")
-                self._app_window._recorder.cleanup()
-                chime.play("error")
-                self.overlay.set_state("error", message=str(e))
-                self.overlay.show_overlay()
-                GLib.timeout_add(2000, self.overlay.hide_overlay)
+            self._stop_inline_recording()
         else:
+            # Verify the selected speech model is installed before recording
+            model_id = resolve_speech_model_id(self._config.get("model"))
+            if not self._app_window._transcriber.model_manager.is_speech_model_installed(model_id):
+                spec = get_speech_model_spec(model_id)
+                msg = f"Download {spec.name} in Engines tab first"
+                logger.warning("Inline Mode blocked: %s", msg)
+                chime.play("error")
+                self.overlay.set_state("error", message=msg)
+                self.overlay.show_overlay()
+                GLib.timeout_add(3000, self.overlay.hide_overlay)
+                return False
+
             # Start recording
             success, err_msg = self.inline_typer.save_focused_window()
             if not success:
@@ -148,7 +182,21 @@ class InlineManager:
 
             try:
                 mic = self._config.get("microphone")
-                self._app_window._recorder.start(device=mic)
+                level_cb = None
+                if self._config.get("auto_stop_silence"):
+                    detector = SilenceDetector(
+                        silence_duration_sec=float(
+                            self._config.get("silence_duration_sec") or 2.0
+                        ),
+                        rms_threshold=float(self._config.get("silence_rms_threshold") or 0.015),
+                        on_silence_timeout=lambda: GLib.idle_add(self._on_auto_silence_stop),
+                    )
+                    self._silence_detector = detector
+                    level_cb = detector.process_chunk
+                else:
+                    self._silence_detector = None
+
+                self._app_window._recorder.start(device=mic, level_callback=level_cb)
                 self._app_window._is_recording = True
 
                 chime.play("start")
@@ -160,6 +208,7 @@ class InlineManager:
 
             except Exception as e:
                 logger.error(f"Failed to start recording via hotkey: {e}")
+                self._silence_detector = None
                 chime.play("error")
                 self.overlay.set_state("error", message=str(e))
                 self.overlay.show_overlay()
@@ -167,23 +216,70 @@ class InlineManager:
 
         return False
 
-    def _transcribe_background(self, audio_path: str) -> None:
-        """Run Whisper transcription in the background."""
+    def _post_process_for_inline(self, text: str) -> str:
+        """Extension hook run after STT + Catchwords before InlineTyper.
+
+        When Experimental Local AI Cleaning + Auto-Groom + an installed Active AI
+        Model are configured, runs whole-input Broom proofreading synchronously
+        on the background worker thread and falls back cleanly to *text* on any
+        safeguard rejection, cancellation, or error.
+        """
+        if not text or not text.strip():
+            return text
+        if not self._config.get("ai_cleaning_enabled"):
+            return text
+        if not self._config.get("ai_auto_groom"):
+            return text
+
+        ai_model = self._config.get("ai_model") or ""
+        ai_engine = getattr(self._app_window, "_ai_engine", None)
+        if not ai_model or ai_engine is None:
+            return text
+        if not ai_engine.model_manager.is_ai_model_installed(ai_model):
+            return text
+
         try:
-            model_key = self._config.get("model")
+            from tuxvox.ai_safeguards import AIVerdict
+
+            ai_engine.configure_lifecycle(
+                mode=self._config.get("ai_memory_lifecycle") or "cold_start",
+                idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
+            )
+            profile = self._config.get("ai_broom_profile") or {}
+            res = ai_engine.run_broom_auto(
+                text=text,
+                model_id=ai_model,
+                profile=profile,
+            )
+            if res.verdict == AIVerdict.ACCEPTED and res.final_text.strip():
+                logger.info(
+                    "Inline Auto-Groom accepted (sim=%.0f%%, gen=%.2fs).",
+                    res.similarity * 100,
+                    res.gen_time_sec,
+                )
+                return res.final_text.strip()
+            logger.info("Inline Auto-Groom kept original text (verdict=%s).", res.verdict)
+        except Exception as exc:
+            logger.warning("Inline Auto-Groom failed (falling back to original text): %s", exc)
+        return text
+
+    def _transcribe_background(self, audio_path: str) -> None:
+        """Run unified ONNX transcription in the background (finalized utterance only)."""
+        try:
+            model_id = resolve_speech_model_id(self._config.get("model"))
             language = self._config.get("language")
-            punctuation = self._config.get("punctuation")
-            catchwords_mode = self._config.get("catchwords_mode")
+            punctuation = bool(self._config.get("punctuation", True))
+            catchwords_mode = bool(self._config.get("catchwords_mode", False))
             catchwords = self._config.get("catchwords")
 
-            from tuxvox.system_info import MODEL_INFO
-
-            info = MODEL_INFO.get(model_key, {})
-            model_name = info.get("internal_name", model_key)
+            self._app_window._transcriber.configure_lifecycle(
+                mode=self._config.get("speech_memory_lifecycle") or "cold_start",
+                idle_timeout_sec=int(self._config.get("speech_idle_timeout_sec") or 300),
+            )
 
             result = self._app_window._transcriber.transcribe(
                 audio_path=audio_path,
-                model_name=model_name,
+                model_name=model_id,
                 language=language if language != "auto" else None,
                 word_timestamps=False,
                 punctuation=punctuation,
@@ -191,7 +287,8 @@ class InlineManager:
                 catchwords=catchwords,
             )
 
-            GLib.idle_add(self._on_transcription_complete, result.text)
+            final_text = self._post_process_for_inline(result.text)
+            GLib.idle_add(self._on_transcription_complete, final_text)
 
         except Exception as e:
             logger.error(f"Background transcription failed: {e}")

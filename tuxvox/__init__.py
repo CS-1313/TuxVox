@@ -11,6 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""TuxVox — A stable, elegant, CPU-only speech-to-text application for Linux."""
+"""TuxVox — A stable, elegant, CPU-only offline speech-to-text application for Linux."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

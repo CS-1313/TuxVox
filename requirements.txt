@@ -1,6 +1,8 @@
-openai-whisper>=20231117
+sherpa-onnx>=1.12.0
 sounddevice>=0.4.6
+soundfile>=0.12.1
 numpy>=1.24.0
 psutil>=5.9.0
 PyGObject>=3.44.0
 pynput>=1.7.6
+evdev>=1.6.0

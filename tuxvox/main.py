@@ -14,7 +14,7 @@
 """TuxVox application entry point.
 
 Initialises the Adw.Application, registers app-level actions, and
-presents the main window on activation.
+presents the unified 5-tab main window on activation.
 """
 
 import sys
@@ -26,9 +26,9 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio  # noqa: E402
 
+from tuxvox import __version__  # noqa: E402
 from tuxvox.logger import logger, setup_logging  # noqa: E402
 from tuxvox.system_info import get_system_info  # noqa: E402
-from tuxvox import __version__  # noqa: E402
 
 
 class TuxVoxApp(Adw.Application):
@@ -48,46 +48,40 @@ class TuxVoxApp(Adw.Application):
 
     def do_activate(self) -> None:
         """Called when the application is activated (launched or re-focused)."""
-        # Avoid creating duplicate windows
         win = self.props.active_window
         if not win:
-            # Deferred import to avoid circular dependency
             from tuxvox.app_window import AppWindow
 
             win = AppWindow(application=self)
 
-            # Log startup info
-            logger.info(f"App launched. TuxVox v{__version__}")
+            logger.info("App launched. TuxVox v%s", __version__)
             info = get_system_info()
             logger.info(
-                f"RAM: {info['ram_gb']:.1f} GB total. "
-                f"CPU cores: {info['cpu_cores']} (logical)."
+                "RAM: %.1f GB total. CPU cores: %d (logical).",
+                info["ram_gb"],
+                info["cpu_cores"],
             )
 
         win.present()
 
     def _create_actions(self) -> None:
         """Register application-level actions for menus and shortcuts."""
-        # Quit action
         quit_action = Gio.SimpleAction.new("quit", None)
         quit_action.connect("activate", lambda *_: self.quit())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Ctrl>q"])
 
-        # Preferences action
         prefs_action = Gio.SimpleAction.new("preferences", None)
         prefs_action.connect("activate", self._on_preferences)
         self.add_action(prefs_action)
         self.set_accels_for_action("app.preferences", ["<Ctrl>comma"])
 
     def _on_preferences(self, _action: Gio.SimpleAction, _param: None) -> None:
-        """Open the settings/preferences window."""
-        from tuxvox.settings_window import SettingsWindow
-
+        """Switch the unified window directly to the Settings tab."""
         win = self.props.active_window
-        if win:
-            prefs = SettingsWindow(parent=win)
-            prefs.present()
+        if win and hasattr(win, "switch_to_tab"):
+            win.switch_to_tab("settings", "speech")
+            win.present()
 
     def _load_css(self) -> None:
         """Load custom CSS for the application."""
@@ -95,11 +89,13 @@ class TuxVoxApp(Adw.Application):
 
         css_provider = Gtk.CssProvider()
         css_provider.load_from_string(APP_CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(),
-            css_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-        )
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
 
 
 APP_CSS = """
@@ -107,6 +103,14 @@ APP_CSS = """
 .transcript-editor {
     font-size: 15px;
     padding: 12px;
+}
+
+/* Dark monospace AI Inspector / Log Viewer terminal */
+.ai-terminal {
+    background-color: #16191e;
+    color: #d7e0ea;
+    font-size: 12px;
+    border-radius: 8px;
 }
 
 /* Pulsing recording indicator */
@@ -122,8 +126,14 @@ APP_CSS = """
 
 /* Status bar */
 .status-bar {
-    padding: 6px 12px;
-    font-size: 13px;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+
+.engine-badge {
+    font-size: 12px;
+    padding: 2px 8px;
+    min-height: 24px;
 }
 
 .status-recording {
@@ -146,20 +156,29 @@ APP_CSS = """
     color: @success_color;
 }
 
-/* Fade-in effect for new words */
-@keyframes word-fade-in {
-    from { opacity: 0.3; }
-    to { opacity: 1.0; }
+/* RAM suitability badges */
+.badge-recommended {
+    background-color: alpha(@success_color, 0.16);
+    color: @success_color;
+    padding: 3px 8px;
+    border-radius: 10px;
+    font-weight: 600;
 }
 
-/* Low-confidence word styling */
-.low-confidence {
-    opacity: 0.5;
+.badge-compatible {
+    background-color: alpha(@accent_color, 0.15);
+    color: @accent_color;
+    padding: 3px 8px;
+    border-radius: 10px;
+    font-weight: 600;
 }
 
-/* Record button recording state */
-.recording-button {
-    background-color: @error_bg_color;
+.badge-heavy {
+    background-color: alpha(@warning_color, 0.18);
+    color: @warning_color;
+    padding: 3px 8px;
+    border-radius: 10px;
+    font-weight: 600;
 }
 """
 

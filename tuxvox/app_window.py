@@ -11,35 +11,38 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Main application window for TuxVox.
+"""Unified 5-tab main application window for TuxVox.
 
-Contains the transcript editor, record button, copy/clear buttons,
-status bar, and orchestrates the recording → transcription → display pipeline.
+Houses the native libadwaita top-tab shell:
+  1. Test Field (default landing tab)
+  2. Engines (50/50 Speech Engines | AI Engines)
+  3. Settings (50/50 Speech Settings | AI Settings)
+  4. Custom (50/50 Catchwords | Custom Prompts)
+  5. Setup (Readiness Checklist, Log Viewer, Update & Uninstall)
 """
 
 from __future__ import annotations
 
-import threading
-from typing import TYPE_CHECKING
+import os
+from datetime import datetime
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk
 
+from tuxvox.ai_engine import AIEngine
 from tuxvox.config import Config
 from tuxvox.logger import logger
+from tuxvox.paths import get_repo_root
 from tuxvox.recorder import Recorder
-from tuxvox.transcriber import Transcriber, TranscriptionResult
-
-if TYPE_CHECKING:
-    pass
+from tuxvox.transcriber import Transcriber
 
 
 class AppWindow(Adw.ApplicationWindow):
-    """Main window for TuxVox — transcript editor + recording controls."""
+    """Unified main window for TuxVox."""
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -47,35 +50,230 @@ class AppWindow(Adw.ApplicationWindow):
         self._config = Config()
         self._config.load()
         self._recorder = Recorder()
-        self._transcriber = Transcriber()
+        self._transcriber = Transcriber(
+            lifecycle_mode=self._config.get("speech_memory_lifecycle") or "cold_start",
+            idle_timeout_sec=int(self._config.get("speech_idle_timeout_sec") or 300),
+        )
+        self._transcriber.set_on_unload_callback(lambda: GLib.idle_add(self.refresh_memory_status))
+        self._ai_engine = AIEngine(
+            model_manager=self._transcriber.model_manager,
+            lifecycle_mode=self._config.get("ai_memory_lifecycle") or "cold_start",
+            idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
+        )
+        self._ai_engine.set_on_status_change(lambda: GLib.idle_add(self.refresh_ai_memory_status))
 
-        # State tracking
+        # Shared recording / transcription flags (also inspected by InlineManager)
         self._is_recording = False
         self._is_transcribing = False
-        self._stream_words: list[dict] = []
-        self._stream_index = 0
-        self._stream_timeout_id: int | None = None
 
-        self.set_default_size(700, 600)
+        self.set_default_size(860, 680)
+        self.set_size_request(520, 480)
         self.set_title("TuxVox")
 
         self._build_ui()
-        self._set_status_ready()
 
-        # Handle onboarding
+        # Always land on Test Field
+        self._view_stack.set_visible_child_name("test_field")
+
+        # Handle first-launch onboarding
         if not self._config.get("has_completed_onboarding"):
             from tuxvox.onboarding import show_onboarding_dialog
 
-            def on_settings():
+            def on_open_setup():
                 self._config.set("has_completed_onboarding", True)
-                self._on_settings_clicked(None)
+                self.switch_to_tab("setup")
 
-            GLib.idle_add(show_onboarding_dialog, self, on_settings)
+            GLib.idle_add(show_onboarding_dialog, self, on_open_setup)
 
         # Handle Inline Mode
         self._inline_manager = None
         if self._config.get("inline_mode"):
             self.toggle_inline_mode(True)
+
+    # ── UI Construction ──────────────────────────────────────────────
+
+    def _build_ui(self) -> None:
+        from tuxvox.ui.custom_tab import CustomTab
+        from tuxvox.ui.engines_tab import EnginesTab
+        from tuxvox.ui.settings_tab import SettingsTab
+        from tuxvox.ui.setup_tab import SetupTab
+        from tuxvox.ui.test_field_tab import TestFieldTab
+
+        self._toast_overlay = Adw.ToastOverlay()
+        toolbar_view = Adw.ToolbarView()
+
+        # Header bar with top 5-tab ViewSwitcher
+        header = Adw.HeaderBar()
+
+        self._view_stack = Adw.ViewStack()
+        self._view_stack.connect("notify::visible-child-name", self._on_top_tab_changed)
+
+        # Instantiate all 5 tabs
+        self._test_field_tab = TestFieldTab(self)
+        self._engines_tab = EnginesTab(self)
+        self._settings_tab = SettingsTab(self)
+        self._custom_tab = CustomTab(self)
+        self._setup_tab = SetupTab(self)
+
+        # Preserve direct references used by InlineManager and existing unit tests
+        self._text_buffer = self._test_field_tab.text_buffer
+        self._text_view = self._test_field_tab.text_view
+
+        pages = [
+            ("test_field", "Test Field", "document-edit-symbolic", self._test_field_tab),
+            ("engines", "Engines", "drive-harddisk-symbolic", self._engines_tab),
+            ("settings", "Settings", "preferences-system-symbolic", self._settings_tab),
+            ("custom", "Custom", "edit-find-replace-symbolic", self._custom_tab),
+            ("setup", "Setup", "emblem-ok-symbolic", self._setup_tab),
+        ]
+        for name, title, icon, widget in pages:
+            page = self._view_stack.add_titled_with_icon(widget, name, title, icon)
+            page.set_needs_attention(False)
+
+        # Top ViewSwitcher (wide policy)
+        self._switcher = Adw.ViewSwitcher()
+        self._switcher.set_stack(self._view_stack)
+        self._switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+        header.set_title_widget(self._switcher)
+
+        # Compact brand title + TuxVox logo on the start of the header bar
+        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        brand_box.set_margin_start(4)
+        brand_label = Gtk.Label(label="TuxVox")
+        brand_label.add_css_class("heading")
+        brand_box.append(brand_label)
+
+        svg_path = os.path.join(get_repo_root(), "data", "org.tuxvox.TuxVox.svg")
+        if os.path.isfile(svg_path):
+            brand_icon = Gtk.Image.new_from_file(svg_path)
+        else:
+            brand_icon = Gtk.Image.new_from_icon_name("org.tuxvox.TuxVox")
+        brand_icon.set_pixel_size(24)
+        brand_box.append(brand_icon)
+        header.pack_start(brand_box)
+
+        toolbar_view.add_top_bar(header)
+        toolbar_view.set_content(self._view_stack)
+
+        # Bottom ViewSwitcherBar for narrow window widths
+        self._switcher_bar = Adw.ViewSwitcherBar()
+        self._switcher_bar.set_stack(self._view_stack)
+        self._switcher_bar.set_reveal(False)
+        toolbar_view.add_bottom_bar(self._switcher_bar)
+
+        # Responsive breakpoint so narrow screens switch cleanly to bottom bar
+        if hasattr(Adw, "Breakpoint") and hasattr(Adw, "BreakpointCondition"):
+            try:
+                cond = Adw.BreakpointCondition.parse("max-width: 680sp")
+                bp = Adw.Breakpoint.new(cond)
+                bp.add_setter(self._switcher_bar, "reveal", True)
+                bp.add_setter(header, "title-widget", Adw.WindowTitle.new("TuxVox", ""))
+                self.add_breakpoint(bp)
+            except Exception as exc:
+                logger.debug("Breakpoint setup skipped: %s", exc)
+
+        self._toast_overlay.set_child(toolbar_view)
+        self.set_content(self._toast_overlay)
+
+    # ── Navigation & Cross-Tab Sync ──────────────────────────────────
+
+    def switch_to_tab(self, tab_name: str, subtab: str | None = None) -> None:
+        """Navigate directly to one of the 5 top-level tabs (and optional subtab)."""
+        self._view_stack.set_visible_child_name(tab_name)
+        if subtab:
+            if tab_name == "engines":
+                self._engines_tab.set_subtab(subtab)
+            elif tab_name == "settings":
+                self._settings_tab.set_subtab(subtab)
+            elif tab_name == "custom":
+                self._custom_tab.set_subtab(subtab)
+
+    def _on_top_tab_changed(self, stack: Adw.ViewStack, _pspec) -> None:
+        active = stack.get_visible_child_name()
+        self._settings_tab.set_tab_visible(active == "settings")
+        if active == "setup":
+            self._setup_tab.refresh_ui_state()
+        elif active == "engines":
+            self._engines_tab.refresh_ui_state()
+        elif active == "settings":
+            self._settings_tab.refresh_ui_state()
+        elif active == "test_field":
+            self._test_field_tab.reset_to_voice_tab()
+            self._test_field_tab.refresh_ui_state()
+
+    def pause_mic_test(self) -> None:
+        """Stop the Settings mic-test stream before recording."""
+        if hasattr(self, "_settings_tab"):
+            self._settings_tab.stop_mic_test()
+
+    def notify_model_changed(self) -> None:
+        """Propagate active speech model changes across all tabs."""
+        self.refresh_all_views()
+
+    def notify_ai_toggle_changed(self) -> None:
+        """Propagate Experimental Local AI toggle changes across all tabs."""
+        if not self._config.get("ai_cleaning_enabled"):
+            self._ai_engine.eject()
+        self.refresh_all_views()
+
+    def notify_ai_model_changed(self) -> None:
+        """Propagate Active AI Model changes across all tabs."""
+        self.refresh_all_views()
+
+    def refresh_all_views(self) -> None:
+        """Refresh UI state across all 5 tabs."""
+        if hasattr(self, "_test_field_tab"):
+            self._test_field_tab.refresh_ui_state()
+            if not self._is_recording and not self._is_transcribing:
+                self._test_field_tab.set_status_ready()
+        if hasattr(self, "_engines_tab"):
+            self._engines_tab.refresh_ui_state()
+        if hasattr(self, "_settings_tab"):
+            self._settings_tab.refresh_ui_state()
+        if hasattr(self, "_custom_tab"):
+            self._custom_tab.refresh_ui_state()
+        if hasattr(self, "_setup_tab"):
+            self._setup_tab.refresh_ui_state()
+
+    def refresh_memory_status(self) -> bool:
+        """Update resident speech model status in Settings."""
+        if hasattr(self, "_settings_tab"):
+            self._settings_tab.refresh_memory_status()
+        return False
+
+    def refresh_ai_memory_status(self) -> bool:
+        """Update resident AI model status in Settings."""
+        if hasattr(self, "_settings_tab"):
+            self._settings_tab.refresh_ai_memory_status()
+        return False
+
+    def open_autoconfig_mic(self) -> None:
+        self._settings_tab.open_autoconfig_mic_dialog()
+
+    def open_uinput_setup_dialog(self) -> None:
+        self._settings_tab.show_uinput_setup_dialog(required=False)
+
+    def show_toast(self, message: str, timeout: int = 3) -> None:
+        """Display a native libadwaita toast notification."""
+        if hasattr(self, "_toast_overlay"):
+            toast = Adw.Toast.new(message)
+            toast.set_timeout(timeout)
+            self._toast_overlay.add_toast(toast)
+
+    def show_error_dialog(self, title: str, message: str) -> None:
+        """Show a simple error alert dialog."""
+        dialog = Adw.AlertDialog.new(title, message)
+        dialog.add_response("ok", "OK")
+        dialog.set_default_response("ok")
+        dialog.set_close_response("ok")
+        dialog.present(self)
+
+    def _set_status_ready(self) -> None:
+        """Backward-compatible helper called by append_transcription_text & tests."""
+        if hasattr(self, "_test_field_tab"):
+            self._test_field_tab.set_status_ready()
+
+    # ── Inline Mode Management ───────────────────────────────────────
 
     def toggle_inline_mode(self, active: bool) -> None:
         """Enable or disable Inline Mode features."""
@@ -91,512 +289,12 @@ class AppWindow(Adw.ApplicationWindow):
             if self._inline_manager:
                 self._inline_manager.disable()
 
-    # ── UI Construction ──────────────────────────────────────────────
-
-    def _build_ui(self) -> None:
-        """Build the complete window UI."""
-        # Root layout
-        toolbar_view = Adw.ToolbarView()
-
-        # Header bar
-        header = Adw.HeaderBar()
-        header.set_title_widget(self._build_title_widget())
-
-        settings_btn = Gtk.Button(icon_name="emblem-system-symbolic")
-        settings_btn.set_tooltip_text("Settings")
-        settings_btn.connect("clicked", self._on_settings_clicked)
-        header.pack_end(settings_btn)
-
-        toolbar_view.add_top_bar(header)
-
-        # Main content area
-        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        content_box.set_margin_start(24)
-        content_box.set_margin_end(24)
-        content_box.set_margin_top(16)
-        content_box.set_margin_bottom(16)
-
-        # ── Text editor ──
-        self._text_buffer = Gtk.TextBuffer()
-        self._create_text_tags()
-
-        self._text_view = Gtk.TextView(buffer=self._text_buffer)
-        self._text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self._text_view.set_top_margin(12)
-        self._text_view.set_bottom_margin(12)
-        self._text_view.set_left_margin(12)
-        self._text_view.set_right_margin(12)
-        self._text_view.add_css_class("transcript-editor")
-
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_child(self._text_view)
-        scrolled.set_vexpand(True)
-        scrolled.set_hexpand(True)
-        scrolled.set_min_content_height(200)
-        scrolled.add_css_class("card")
-
-        content_box.append(scrolled)
-
-        # ── Record button ──
-        self._record_btn = Gtk.Button()
-        self._record_btn.set_halign(Gtk.Align.CENTER)
-        self._record_btn.set_size_request(280, 48)
-        self._record_btn.add_css_class("pill")
-        self._record_btn.add_css_class("suggested-action")
-        self._record_btn.connect("clicked", self._on_record_clicked)
-        self._update_record_button_label(recording=False)
-
-        content_box.append(self._record_btn)
-
-        # ── Action buttons row ──
-        action_box = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=12,
-            halign=Gtk.Align.CENTER,
-        )
-
-        self._copy_btn = Gtk.Button()
-        copy_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        copy_content.append(Gtk.Image.new_from_icon_name("edit-copy-symbolic"))
-        self._copy_label = Gtk.Label(label="Copy All to Clipboard")
-        copy_content.append(self._copy_label)
-        self._copy_btn.set_child(copy_content)
-        self._copy_btn.connect("clicked", self._on_copy_clicked)
-        action_box.append(self._copy_btn)
-
-        self._clear_btn = Gtk.Button()
-        clear_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        clear_content.append(Gtk.Image.new_from_icon_name("edit-clear-all-symbolic"))
-        clear_content.append(Gtk.Label(label="Clear All"))
-        self._clear_btn.set_child(clear_content)
-        self._clear_btn.connect("clicked", self._on_clear_clicked)
-        action_box.append(self._clear_btn)
-
-        content_box.append(action_box)
-
-        # ── Status bar ──
-        status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-
-        # Privacy indicator — always visible
-        self._privacy_label = Gtk.Label(label="🔒 Fully offline & private")
-        self._privacy_label.set_halign(Gtk.Align.START)
-        self._privacy_label.add_css_class("status-bar")
-        self._privacy_label.add_css_class("dim-label")
-        self._privacy_label.set_opacity(0.6)
-        status_box.append(self._privacy_label)
-
-        # Download progress bar
-        self._download_progress = Gtk.ProgressBar()
-        self._download_progress.set_valign(Gtk.Align.CENTER)
-        self._download_progress.set_size_request(150, -1)
-        self._download_progress.set_show_text(True)
-        self._download_progress.set_visible(False)
-        status_box.append(self._download_progress)
-
-        separator = Gtk.Label(label="|")
-        separator.add_css_class("dim-label")
-        separator.set_opacity(0.4)
-        status_box.append(separator)
-
-        # Session status — dynamic
-        self._status_label = Gtk.Label()
-        self._status_label.set_halign(Gtk.Align.START)
-        self._status_label.set_hexpand(True)
-        self._status_label.add_css_class("status-bar")
-        self._status_label.add_css_class("dim-label")
-        status_box.append(self._status_label)
-
-        content_box.append(status_box)
-
-        toolbar_view.set_content(content_box)
-        self.set_content(toolbar_view)
-
-    def _build_title_widget(self) -> Gtk.Widget:
-        """Build the header bar title with a microphone icon."""
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        icon = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
-        box.append(icon)
-        label = Gtk.Label(label="TuxVox")
-        label.add_css_class("title")
-        box.append(label)
-        return box
-
-    def _create_text_tags(self) -> None:
-        """Create text tags for styling (confidence, streaming)."""
-        tag_table = self._text_buffer.get_tag_table()
-
-        # Low-confidence words — dimmed
-        low_conf_tag = Gtk.TextTag(name="low-confidence")
-        low_conf_tag.set_property(
-            "foreground-rgba", Gdk.RGBA(red=0.6, green=0.6, blue=0.6, alpha=0.6)
-        )
-        tag_table.add(low_conf_tag)
-
-        # Currently streaming word — slightly transparent
-        streaming_tag = Gtk.TextTag(name="streaming")
-        streaming_tag.set_property(
-            "foreground-rgba", Gdk.RGBA(red=0.7, green=0.7, blue=0.7, alpha=0.7)
-        )
-        tag_table.add(streaming_tag)
-
-    # ── Status bar helpers ────────────────────────────────────────────
-
-    def _set_status_ready(self) -> None:
-        """Set status to 'Ready — clean session'."""
-        self._status_label.set_text("● Ready — clean session")
-        self._remove_status_classes()
-        self._status_label.add_css_class("status-ready")
-
-    def _set_status_recording(self) -> None:
-        """Set status to 'Recording... speak now'."""
-        self._status_label.set_text("● Recording… speak now")
-        self._remove_status_classes()
-        self._status_label.add_css_class("status-recording")
-        self._status_label.add_css_class("recording-pulse")
-
-    def _set_status_transcribing(self) -> None:
-        """Set status to 'Transcribing... please wait'."""
-        self._status_label.set_text("⏳ Transcribing… please wait")
-        self._remove_status_classes()
-        self._status_label.add_css_class("status-transcribing")
-
-    def _set_status_loading(self) -> None:
-        """Set status to 'Loading engine...'."""
-        self._status_label.set_text("⏳ Loading engine…")
-        self._remove_status_classes()
-        self._status_label.add_css_class("status-transcribing")
-
-    def _update_download_progress(self, current: int, total: int) -> None:
-        """Update the model download progress bar."""
-        if total > 0:
-            fraction = current / total
-            self._download_progress.set_fraction(fraction)
-            self._download_progress.set_text(f"Downloading model... {int(fraction * 100)}%")
-
-            if not self._download_progress.get_visible():
-                self._download_progress.set_visible(True)
-                self._status_label.set_visible(False)
-
-        if current >= total:
-            self._download_progress.set_visible(False)
-            self._status_label.set_visible(True)
-            self._set_status_loading()
-
-    def _set_status_error(self, message: str) -> None:
-        """Set status to an error message."""
-        self._status_label.set_text(f"⚠ {message}")
-        self._remove_status_classes()
-        self._status_label.add_css_class("status-recording")
-
-    def _remove_status_classes(self) -> None:
-        """Remove all status CSS classes."""
-        for cls in ("status-ready", "status-recording", "status-transcribing", "recording-pulse"):
-            self._status_label.remove_css_class(cls)
-
-    # ── Record button ─────────────────────────────────────────────────
-
-    def _update_record_button_label(self, recording: bool) -> None:
-        """Update the record button text and style."""
-        if recording:
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            content.append(Gtk.Image.new_from_icon_name("media-playback-stop-symbolic"))
-            content.append(Gtk.Label(label="Stop & Transcribe"))
-            self._record_btn.set_child(content)
-            self._record_btn.remove_css_class("suggested-action")
-            self._record_btn.add_css_class("destructive-action")
-        else:
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            content.append(Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic"))
-            content.append(Gtk.Label(label="Start Recording"))
-            self._record_btn.set_child(content)
-            self._record_btn.remove_css_class("destructive-action")
-            self._record_btn.add_css_class("suggested-action")
-
-    def _on_record_clicked(self, _button: Gtk.Button) -> None:
-        """Handle record button click — toggle recording state."""
-        if self._is_transcribing:
-            return  # Ignore clicks while transcribing
-
-        if self._is_recording:
-            self._stop_recording()
-        else:
-            self._start_recording()
-
-    def _start_recording(self) -> None:
-        """Start audio recording."""
-        try:
-            mic = self._config.get("microphone")
-            self._recorder.start(device=mic)
-            self._is_recording = True
-            self._update_record_button_label(recording=True)
-            self._set_status_recording()
-            logger.info(f"Recording started. Device: {mic or 'default'}")
-
-        except Exception as e:
-            logger.error(f"Failed to start recording: {e}")
-            self._show_error_dialog(
-                "Recording Failed",
-                (
-                    "No microphone found. Please connect a microphone and restart TuxVox."
-                    if "no" in str(e).lower() or "device" in str(e).lower()
-                    else f"Could not start recording: {e}"
-                ),
-            )
-
-    def _stop_recording(self) -> None:
-        """Stop recording and begin transcription pipeline."""
-        self._is_recording = False
-        self._update_record_button_label(recording=False)
-
-        try:
-            duration = self._recorder.duration
-            audio_path = self._recorder.stop()
-            logger.info(
-                f"Recording stopped. Duration: {duration:.1f}s. " f"Audio file: {audio_path}"
-            )
-
-            # Disable button during transcription
-            self._is_transcribing = True
-            self._record_btn.set_sensitive(False)
-            self._set_status_loading()
-
-            # Run transcription in background thread
-            thread = threading.Thread(
-                target=self._transcribe_background,
-                args=(audio_path,),
-                daemon=True,
-            )
-            thread.start()
-
-        except Exception as e:
-            logger.error(f"Failed to stop recording: {e}")
-            self._recorder.cleanup()
-            self._set_status_error("Recording failed")
-            self._show_error_dialog(
-                "Recording Error",
-                "Something went wrong while saving the recording. Please try again.",
-            )
-
-    # ── Transcription pipeline ────────────────────────────────────────
-
-    def _transcribe_background(self, audio_path: str) -> None:
-        """Run transcription in a background thread (no GTK calls here)."""
-        try:
-            model_key = self._config.get("model")
-            language = self._config.get("language")
-            punctuation = self._config.get("punctuation")
-            catchwords_mode = self._config.get("catchwords_mode")
-            catchwords = self._config.get("catchwords")
-            show_confidence = self._config.get("show_confidence")
-
-            # Resolve config key → actual Whisper model name
-            from tuxvox.system_info import MODEL_INFO
-
-            info = MODEL_INFO.get(model_key, {})
-            model_name = info.get("internal_name", model_key)
-
-            GLib.idle_add(self._set_status_transcribing)
-
-            def on_progress(current: int, total: int):
-                GLib.idle_add(self._update_download_progress, current, total)
-
-            result = self._transcriber.transcribe(
-                audio_path=audio_path,
-                model_name=model_name,
-                language=language if language != "auto" else None,
-                word_timestamps=show_confidence,
-                punctuation=punctuation,
-                catchwords_mode=catchwords_mode,
-                catchwords=catchwords,
-                download_callback=on_progress,
-            )
-
-            # Schedule UI update on main thread
-            GLib.idle_add(self._on_transcription_complete, result)
-
-        except MemoryError:
-            logger.error(
-                f"MemoryError: Not enough RAM to load model '{self._config.get('model')}'. "
-                "Recommend switching to 'small'."
-            )
-            GLib.idle_add(
-                self._on_transcription_error,
-                "Not enough memory to load this model. "
-                "Please choose a smaller model in Settings.",
-            )
-
-        except Exception as e:
-            logger.error(f"Transcription error: {e}")
-            GLib.idle_add(
-                self._on_transcription_error,
-                "Something went wrong during transcription. "
-                "The app has reset itself — please try again.",
-            )
-
-        finally:
-            # Always clean up — this is the core stability mechanism
-            self._recorder.cleanup()
-            logger.info("Cleanup complete. Ready for next session.")
-
-    def _on_transcription_complete(self, result: TranscriptionResult) -> None:
-        """Handle completed transcription on the main thread."""
-        if not result.text.strip():
-            self._is_transcribing = False
-            self._record_btn.set_sensitive(True)
-            self._set_status_error("No speech detected")
-            self._show_error_dialog(
-                "No Speech Detected",
-                "No speech detected. Please speak closer to your microphone and try again.",
-            )
-            return
-
-        self._last_transcribed_text = result.text.strip()
-
-        # Prepare words for streaming
-        show_confidence = self._config.get("show_confidence")
-
-        if result.words and show_confidence:
-            self._stream_words = [
-                {"text": w.word, "probability": w.probability} for w in result.words
-            ]
-        else:
-            # Split text into words for streaming
-            words = result.text.split()
-            self._stream_words = [{"text": w, "probability": 1.0} for w in words]
-
-        # Add separator if there's existing text
-        insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-        if self._text_buffer.get_char_count() > 0:
-            if not self._config.get("paragraph_mode"):
-                self._text_buffer.insert(insert_iter, "\n\n")
-
-        # Start typewriter streaming
-        self._stream_index = 0
-        speed = self._config.get("streaming_speed")
-        self._stream_timeout_id = GLib.timeout_add(speed, self._stream_next_word)
-
-        self._set_status_transcribing()
-        return False  # GLib.idle_add: don't repeat
-
-    def _stream_next_word(self) -> bool:
-        """Insert the next word in the typewriter effect. Returns True to continue."""
-        if self._stream_index >= len(self._stream_words):
-            if self._config.get("paragraph_mode"):
-                insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-                self._text_buffer.insert(insert_iter, " ")
-
-            # Streaming complete
-            self._stream_timeout_id = None
-            self._is_transcribing = False
-            self._record_btn.set_sensitive(True)
-            self._set_status_ready()
-
-            # Save to history if enabled
-            text_to_save = getattr(self, "_last_transcribed_text", None)
-            if text_to_save:
-                self.save_transcription_history(text_to_save, mode="Panel Mode")
-            else:
-                self._save_to_history()
-
-            return False  # Stop the timeout
-
-        word_info = self._stream_words[self._stream_index]
-        word_text = word_info["text"]
-
-        # Add space before word (except first word in this transcription)
-        if self._stream_index > 0:
-            word_text = " " + word_text
-
-        insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-
-        # Insert with optional confidence tag
-        show_confidence = self._config.get("show_confidence")
-        if show_confidence and word_info["probability"] < 0.7:
-            self._text_buffer.insert_with_tags_by_name(insert_iter, word_text, "low-confidence")
-        else:
-            self._text_buffer.insert(insert_iter, word_text)
-
-        # Auto-scroll to bottom
-        insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-        self._text_view.scroll_to_iter(insert_iter, 0.0, False, 0.0, 0.0)
-
-        self._stream_index += 1
-        return True  # Continue streaming
-
-    def _on_transcription_error(self, message: str) -> None:
-        """Handle transcription error on the main thread."""
-        self._is_transcribing = False
-        self._record_btn.set_sensitive(True)
-        self._set_status_error("Transcription failed — ready to retry")
-        self._show_error_dialog("Transcription Error", message)
-        return False
-
-    # ── Copy / Clear ──────────────────────────────────────────────────
-
-    def _on_copy_clicked(self, _button: Gtk.Button) -> None:
-        """Copy all text to system clipboard."""
-        start = self._text_buffer.get_start_iter()
-        end = self._text_buffer.get_end_iter()
-        text = self._text_buffer.get_text(start, end, True)
-
-        if not text.strip():
-            return
-
-        clipboard = Gdk.Display.get_default().get_clipboard()
-        clipboard.set(text)
-
-        logger.info("Text copied to clipboard.")
-
-        # Visual feedback: show "Copied!" for 1.5 seconds
-        self._copy_label.set_text("✅ Copied!")
-        self._copy_btn.add_css_class("copy-success")
-
-        GLib.timeout_add(1500, self._reset_copy_button)
-
-    def _reset_copy_button(self) -> bool:
-        """Reset the copy button to its default state."""
-        self._copy_label.set_text("Copy All to Clipboard")
-        self._copy_btn.remove_css_class("copy-success")
-        return False  # Don't repeat
-
-    def _on_clear_clicked(self, _button: Gtk.Button) -> None:
-        """Show confirmation dialog, then clear all text."""
-        dialog = Adw.AlertDialog.new(
-            "Clear All Text?",
-            "Are you sure you want to clear all transcribed text? This cannot be undone.",
-        )
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("clear", "Clear All")
-        dialog.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_default_response("cancel")
-        dialog.set_close_response("cancel")
-        dialog.connect("response", self._on_clear_response)
-        dialog.present(self)
-
-    def _on_clear_response(self, _dialog: Adw.AlertDialog, response: str) -> None:
-        """Handle clear confirmation dialog response."""
-        if response == "clear":
-            self._text_buffer.set_text("")
-            logger.info("Text editor cleared by user.")
-
-    # ── Settings ──────────────────────────────────────────────────────
-
-    def _on_settings_clicked(self, _button: Gtk.Button) -> None:
-        """Open the settings window."""
-        from tuxvox.settings_window import SettingsWindow
-
-        prefs = SettingsWindow(parent=self, config=self._config)
-        prefs.present()
-
-    # ── History saving ────────────────────────────────────────────────
+    # ── History Saving ───────────────────────────────────────────────
 
     def save_transcription_history(self, text: str, mode: str = "Panel Mode") -> None:
-        """Save transcription text to history file with timestamp and mode identifier."""
+        """Save transcription text to daily history file with timestamp and mode."""
         if not self._config.get("save_history") or not text or not text.strip():
             return
-
-        import os
-        from datetime import datetime
 
         history_path = self._config.get("history_path") or os.path.expanduser("~/Documents/TuxVox")
 
@@ -605,33 +303,19 @@ class AppWindow(Adw.ApplicationWindow):
             now = datetime.now()
             filename = now.strftime("tuxvox_%Y-%m-%d.txt")
             filepath = os.path.join(history_path, filename)
-
             timestamp_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
             with open(filepath, "a", encoding="utf-8") as f:
                 f.write(f"[{timestamp_str}][{mode}]\n{text.strip()}\n\n")
 
-            logger.info(f"Transcription ({mode}) saved to {filepath}")
-
+            logger.info("Transcription (%s) saved to %s", mode, filepath)
         except Exception as e:
-            logger.error(f"Failed to save transcription history: {e}")
+            logger.error("Failed to save transcription history: %s", e)
 
-    def _save_to_history(self) -> None:
-        """Backward-compatible wrapper around save_transcription_history."""
-        start = self._text_buffer.get_start_iter()
-        end = self._text_buffer.get_end_iter()
-        text = self._text_buffer.get_text(start, end, True)
-        self.save_transcription_history(text, mode="Panel Mode")
-
-    # ── Public API for Inline Mode fallback ─────────────────────────
+    # ── Public API for Inline Mode Fallback ──────────────────────────
 
     def append_transcription_text(self, text: str, mode: str = "Panel Mode") -> None:
-        """Append transcribed text to the editor (used by InlineManager fallback).
-
-        This is the public entry point for the inline hotkey pipeline
-        to add text to the editor without going through the full internal
-        streaming pipeline.
-        """
+        """Append transcribed text to the Test Field editor (used by InlineManager fallback)."""
         if not text.strip():
             return
 
@@ -643,7 +327,6 @@ class AppWindow(Adw.ApplicationWindow):
         insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
         self._text_buffer.insert(insert_iter, text.strip())
 
-        # Auto-scroll to bottom
         insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
         self._text_view.scroll_to_iter(insert_iter, 0.0, False, 0.0, 1.0)
 
@@ -652,7 +335,7 @@ class AppWindow(Adw.ApplicationWindow):
         self.save_transcription_history(text, mode=mode)
 
     def flash_taskbar(self) -> None:
-        """Flash the taskbar entry to notify user of new text (panel mode)."""
+        """Flash the taskbar entry to notify user of new text."""
         try:
             self.set_urgency_hint(True)
             GLib.timeout_add(3000, self._clear_urgency)
@@ -660,27 +343,28 @@ class AppWindow(Adw.ApplicationWindow):
             pass  # GTK4 does not support urgency hints
 
     def _clear_urgency(self) -> bool:
-        """Clear the urgency hint after timeout."""
         try:
             self.set_urgency_hint(False)
         except AttributeError:
-            pass  # GTK4 does not support urgency hints
+            pass
         return False
 
-    # ── Close request handling ─────────────────────────────────────────
+    # ── Close Request Handling ───────────────────────────────────────
 
     def do_close_request(self) -> bool:
-        """Handle window close request — may keep running in background."""
+        """Preserve 'Keep Running in Background / Quit Fully' when Inline Mode is active."""
+        self.pause_mic_test()
         if self._config.get("inline_mode") and self._config.get("background_on_close"):
             self._show_close_dialog()
-            return True  # Prevent default close
-        return False  # Allow normal close
+            return True
+        self._transcriber.unload()
+        self._ai_engine.eject()
+        return False
 
     def _show_close_dialog(self) -> None:
-        """Show dialog asking whether to keep running in background."""
         dialog = Adw.AlertDialog.new(
             "Keep Running in Background?",
-            "TuxVox can keep running in the background so your hotkeys "
+            "TuxVox can keep running in the background so your Inline Mode hotkeys "
             "keep working. Or you can fully quit out of the application.",
         )
         dialog.add_response("keep", "Keep Running in Background")
@@ -692,21 +376,13 @@ class AppWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _on_close_dialog_response(self, _dialog: Adw.AlertDialog, response: str) -> None:
-        """Handle close dialog response."""
         if response == "quit":
+            self._transcriber.unload()
+            self._ai_engine.eject()
+            if self._inline_manager:
+                self._inline_manager.cleanup()
             app = self.get_application()
             if app:
                 app.quit()
         else:
-            # Keep running — just hide the window
             self.set_visible(False)
-
-    # ── Error dialog helper ───────────────────────────────────────────
-
-    def _show_error_dialog(self, title: str, message: str) -> None:
-        """Show a simple error dialog."""
-        dialog = Adw.AlertDialog.new(title, message)
-        dialog.add_response("ok", "OK")
-        dialog.set_default_response("ok")
-        dialog.set_close_response("ok")
-        dialog.present(self)
