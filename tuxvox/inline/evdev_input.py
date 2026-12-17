@@ -33,6 +33,7 @@ import threading
 import time
 from typing import Callable
 
+from tuxvox.inline.hotkey_manager import MultiTapDetector
 from tuxvox.logger import logger
 
 try:
@@ -62,9 +63,22 @@ def _build_name_to_ecodes() -> dict[str, set[int]]:
     e = ecodes
     mapping: dict[str, set[int]] = {
         "super": {e.KEY_LEFTMETA, e.KEY_RIGHTMETA},
+        "super_l": {e.KEY_LEFTMETA},
+        "super_r": {e.KEY_RIGHTMETA},
         "ctrl": {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL},
+        "ctrl_l": {e.KEY_LEFTCTRL},
+        "ctrl_r": {e.KEY_RIGHTCTRL},
         "alt": {e.KEY_LEFTALT, e.KEY_RIGHTALT},
+        "alt_l": {e.KEY_LEFTALT},
+        "alt_r": {e.KEY_RIGHTALT},
         "shift": {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT},
+        "shift_l": {e.KEY_LEFTSHIFT},
+        "shift_r": {e.KEY_RIGHTSHIFT},
+        "caps_lock": {e.KEY_CAPSLOCK},
+        "scroll_lock": {e.KEY_SCROLLLOCK},
+        "pause": {e.KEY_PAUSE},
+        "insert": {e.KEY_INSERT},
+        "menu": {e.KEY_COMPOSE},
         "space": {e.KEY_SPACE},
         "enter": {e.KEY_ENTER},
         "tab": {e.KEY_TAB},
@@ -72,6 +86,8 @@ def _build_name_to_ecodes() -> dict[str, set[int]]:
         "backspace": {e.KEY_BACKSPACE},
         "delete": {e.KEY_DELETE},
     }
+    if hasattr(e, "KEY_FN"):
+        mapping["fn"] = {e.KEY_FN}
 
     for ch in "abcdefghijklmnopqrstuvwxyz":
         mapping[ch] = {getattr(e, f"KEY_{ch.upper()}")}
@@ -167,6 +183,7 @@ class EvdevHotkeyListener:
         self._stop_event = threading.Event()
         self._devices: list["InputDevice"] = []
         self._hotkey_ecodes: list[set[int]] = []
+        self._tap_count: int = 1
         self._callback: Callable[[], None] | None = None
         self._fired = False
 
@@ -201,12 +218,19 @@ class EvdevHotkeyListener:
     # Public API
     # ------------------------------------------------------------------
 
-    def start(self, hotkey_names: set[str], callback: Callable[[], None]) -> tuple[bool, str]:
+    def start(
+        self,
+        hotkey_names: set[str],
+        callback: Callable[[], None],
+        tap_count: int = 1,
+    ) -> tuple[bool, str]:
         """Begin listening for the hotkey described by *hotkey_names*.
 
         Args:
-            hotkey_names: Canonical key-name strings (e.g. ``{"ctrl", "shift", "l"}``).
-            callback: Invoked from the listener thread when all keys are held.
+            hotkey_names: Canonical key-name strings (e.g. ``{"ctrl", "shift", "l"}``
+                or ``{"ctrl_r"}`` when ``tap_count`` is 2 or 3).
+            callback: Invoked from the listener thread when triggered.
+            tap_count: ``1`` for simultaneous combo; ``2`` or ``3`` for clean multi-tap.
 
         Returns:
             A ``(success, message)`` tuple.
@@ -225,6 +249,10 @@ class EvdevHotkeyListener:
         if not ecode_sets:
             return False, "evdev: empty hotkey."
 
+        all_target_codes: set[int] = set()
+        for cs in ecode_sets:
+            all_target_codes |= cs
+
         devices: list["InputDevice"] = []
         try:
             for path in evdev.list_devices():
@@ -233,7 +261,9 @@ class EvdevHotkeyListener:
                 except Exception:
                     continue
                 caps = dev.capabilities()
-                if ecodes.EV_KEY in caps and ecodes.KEY_A in caps.get(ecodes.EV_KEY, []):
+                key_caps = caps.get(ecodes.EV_KEY, []) if ecodes.EV_KEY in caps else []
+                # Include regular keyboards (KEY_A) AND auxiliary devices exposing target keys (e.g. KEY_FN)
+                if ecodes.KEY_A in key_caps or any(c in key_caps for c in all_target_codes):
                     devices.append(dev)
                 else:
                     dev.close()
@@ -245,13 +275,18 @@ class EvdevHotkeyListener:
 
         self._devices = devices
         self._hotkey_ecodes = ecode_sets
+        self._tap_count = max(1, int(tap_count))
         self._callback = callback
         self._fired = False
         self._stop_event.clear()
 
         self._thread = threading.Thread(target=self._run_loop, name="evdev-hotkey", daemon=True)
         self._thread.start()
-        logger.info("evdev hotkey listener started on %d device(s).", len(devices))
+        logger.info(
+            "evdev hotkey listener started on %d device(s) (taps=%d).",
+            len(devices),
+            self._tap_count,
+        )
         return True, "OK"
 
     def stop(self) -> None:
@@ -296,6 +331,9 @@ class EvdevHotkeyListener:
 
         pressed: set[int] = set()
         hotkey_all = self._all_hotkey_ecodes()
+        tap_detector = (
+            MultiTapDetector(required_taps=self._tap_count) if self._tap_count > 1 else None
+        )
 
         try:
             while not self._stop_event.is_set():
@@ -308,15 +346,28 @@ class EvdevHotkeyListener:
                         for event in dev.read():
                             if event.type != ecodes.EV_KEY:
                                 continue
-                            if event.value == 1:  # key down
-                                pressed.add(event.code)
-                                if not self._fired and self._is_combo_pressed(pressed):
-                                    self._fired = True
-                                    self._fire()
-                            elif event.value == 0:  # key up
-                                pressed.discard(event.code)
-                                if event.code in hotkey_all:
-                                    self._fired = False
+                            if tap_detector is not None:
+                                is_target = event.code in hotkey_all
+                                if event.value == 1:  # key down
+                                    other_held = bool(pressed - hotkey_all)
+                                    pressed.add(event.code)
+                                    tap_detector.on_key_down(
+                                        is_target=is_target, other_keys_held=other_held
+                                    )
+                                elif event.value == 0:  # key up
+                                    pressed.discard(event.code)
+                                    if tap_detector.on_key_up(is_target=is_target):
+                                        self._fire()
+                            else:
+                                if event.value == 1:  # key down
+                                    pressed.add(event.code)
+                                    if not self._fired and self._is_combo_pressed(pressed):
+                                        self._fired = True
+                                        self._fire()
+                                elif event.value == 0:  # key up
+                                    pressed.discard(event.code)
+                                    if event.code in hotkey_all:
+                                        self._fired = False
                             # value == 2 (autorepeat) ignored
                     except OSError:
                         continue

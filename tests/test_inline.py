@@ -388,3 +388,71 @@ class TestOverlayWindowStates:
         overlay.state = "hidden"
         overlay.hide()
         overlay.hide.assert_called_once()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Multi-Tap Hotkey Parsing, Display & Anti-False-Trigger Detection
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class TestMultiTapHotkeys:
+    """Tests for double-tap / triple-tap shortcut parsing, display, and detection."""
+
+    def test_parse_and_format_combo_and_multitap(self):
+        from tuxvox.inline.hotkey_manager import format_hotkey_display, parse_hotkey_spec
+
+        assert parse_hotkey_spec("ctrl+shift+l") == ("combo", {"ctrl", "shift", "l"}, 1)
+        assert format_hotkey_display("ctrl+shift+l") == "Ctrl + Shift + L"
+
+        assert parse_hotkey_spec("ctrl_r*2") == ("tap", "ctrl_r", 2)
+        assert format_hotkey_display("ctrl_r*2") == "Right Ctrl (×2)"
+
+        assert parse_hotkey_spec("shift_l*3") == ("tap", "shift_l", 3)
+        assert format_hotkey_display("shift_l*3") == "Left Shift (×3)"
+
+        assert parse_hotkey_spec("fn*2") == ("tap", "fn", 2)
+        assert format_hotkey_display("fn*2") == "Fn (×2)"
+
+        # Repeated '+' shorthand also maps cleanly to multi-tap
+        assert parse_hotkey_spec("fn+fn") == ("tap", "fn", 2)
+        assert parse_hotkey_spec("fn+fn+fn") == ("tap", "fn", 3)
+
+    def test_multitap_detector_fires_on_clean_double_and_triple_tap(self):
+        from tuxvox.inline.hotkey_manager import MultiTapDetector
+
+        det2 = MultiTapDetector(required_taps=2, tap_window_sec=0.45, max_hold_sec=0.35)
+        det2.on_key_down(True, now=1.00)
+        assert det2.on_key_up(True, now=1.06) is False
+        det2.on_key_down(True, now=1.20)
+        assert det2.on_key_up(True, now=1.25) is True
+
+        det3 = MultiTapDetector(required_taps=3, tap_window_sec=0.45, max_hold_sec=0.35)
+        for t in (2.0, 2.2, 2.4):
+            det3.on_key_down(True, now=t)
+            fired = det3.on_key_up(True, now=t + 0.05)
+            assert fired is (t == 2.4)
+
+    def test_multitap_detector_rejects_interrupted_combos_and_slow_holds(self):
+        from tuxvox.inline.hotkey_manager import MultiTapDetector
+
+        det = MultiTapDetector(required_taps=2, tap_window_sec=0.45, max_hold_sec=0.35)
+
+        # Ctrl+C followed immediately by Ctrl+V must NOT fire Ctrl x2
+        det.on_key_down(True, now=1.00)
+        det.on_key_down(False, now=1.03)  # 'c' pressed while Ctrl held
+        assert det.on_key_up(True, now=1.08) is False
+        det.on_key_down(True, now=1.20)
+        det.on_key_down(False, now=1.23)  # 'v' pressed
+        assert det.on_key_up(True, now=1.28) is False
+
+        # Clean tap 1 followed by expired gap (>0.45s) does NOT fire on tap 2
+        det.on_key_down(True, now=3.00)
+        assert det.on_key_up(True, now=3.05) is False
+        det.on_key_down(True, now=3.80)
+        assert det.on_key_up(True, now=3.85) is False
+
+        # Long hold (>0.35s) does NOT count as a tap
+        det.on_key_down(True, now=5.00)
+        assert det.on_key_up(True, now=5.60) is False
+        det.on_key_down(True, now=5.70)
+        assert det.on_key_up(True, now=5.75) is False

@@ -42,9 +42,16 @@ DEFAULT_BROOM_SYSTEM_PROMPT: str = (
     'text (such as stray mid-sentence periods or misheard words like "uh" instead '
     'of "a"). Keep the original meaning without rephrasing, and keep all emojis '
     "intact. If nothing needs fixing, return the original text unchanged.\n\n"
-    "IMPORTANT: Output ONLY the final text itself. Start directly with the first "
-    "word of the text—no introductory labels, no commentary, no quotation marks, "
-    "and nothing else."
+    "**IMPORTANT:** Output ONLY the final text itself. Your only role is to "
+    "proofread the USER's text. Provide no introduction, no commentary, no "
+    "quotation marks, and no leading reply. **Only provide the final text.**"
+)
+
+DEFAULT_CUSTOM_SYSTEM_PROMPT: str = (
+    "**IMPORTANT:** Output ONLY the final text itself. Your only role is to "
+    "reprocess the USER's text with the given system instruction. Provide no "
+    "introduction, no commentary, no quotation marks, and no leading reply. "
+    "**Only provide the final text.**"
 )
 
 # ---------------------------------------------------------------------------
@@ -62,9 +69,6 @@ _DEFAULTS: dict[str, Any] = {
     "silence_rms_threshold": 0.015,
     "speech_memory_lifecycle": "cold_start",  # "cold_start" | "keep_warm"
     "speech_idle_timeout_sec": 300,
-    "streaming_speed": 30,
-    "show_confidence": False,
-    "confidence_threshold": 0.5,
     "punctuation": True,
     "paragraph_mode": True,
     # History & Diagnostics
@@ -89,6 +93,7 @@ _DEFAULTS: dict[str, Any] = {
     "ai_model": "",
     "ai_memory_lifecycle": "cold_start",  # "cold_start" | "keep_warm"
     "ai_idle_timeout_sec": 300,
+    "ai_resource_guardrail": "smart",  # "smart" | "safe" | "none"
     "ai_auto_groom": False,
     "ai_broom_profile": {
         "temperature": 0.2,
@@ -116,6 +121,7 @@ _DEFAULTS: dict[str, Any] = {
         "context_window": 2048,
         "timeout_sec": 120,
         "strip_commentary": True,
+        "system_prompt_suffix": DEFAULT_CUSTOM_SYSTEM_PROMPT,
         "advanced_enabled": False,
         "advanced": {
             "top_p": 0.95,
@@ -214,10 +220,10 @@ class Config:
                         )
                         merged["model"] = DEFAULT_SPEECH_MODEL_ID
 
-                # Normalize legacy float streaming_speed (e.g. 3.0 -> 30 ms)
-                speed = merged.get("streaming_speed")
-                if isinstance(speed, (int, float)) and speed < 10:
-                    merged["streaming_speed"] = 30
+                # Drop retired legacy visual-cadence / confidence keys cleanly
+                merged.pop("streaming_speed", None)
+                merged.pop("show_confidence", None)
+                merged.pop("confidence_threshold", None)
 
                 self._data = merged
                 logger.info("Configuration loaded from %s.", self._path)

@@ -36,6 +36,8 @@ def _make_fake_manager() -> mock.MagicMock:
     mgr = mock.MagicMock(spec=ModelManager)
     mgr.resolve_ai_model_path.return_value = "/fake/cleanup-models/granite.gguf"
     mgr.is_ai_model_installed.return_value = True
+    mgr.get_ai_installed_size_mb.return_value = 212.0
+    mgr.list_installed_ai_models.return_value = []
     return mgr
 
 
@@ -225,11 +227,12 @@ class TestPhase3CustomPromptsAndWarmStepper:
         fake_llama.create_chat_completion.side_effect = [
             _make_stream(["Hello world 🎉🚀"]),
             _make_stream(["Output: Hello world 🎉"]),
+            _make_stream(["Hello world 🌟"]),
         ]
 
         saved_prompt = "Add 2 emojis."
         with mock.patch.object(engine, "_build_llama", return_value=fake_llama):
-            # Strip Commentary ON -> appends runtime suffix without mutating saved_prompt
+            # Strip Commentary ON -> appends default guardrail suffix without mutating saved_prompt
             res_on = engine.run_custom_prompt(
                 text="Hello world",
                 model_id="ibm-granite-4.0-nano-350m",
@@ -243,8 +246,8 @@ class TestPhase3CustomPromptsAndWarmStepper:
             msgs_on = fake_llama.create_chat_completion.call_args_list[0].kwargs["messages"]
             assert STRIP_COMMENTARY_SUFFIX in msgs_on[0]["content"]
             assert (
-                "Apply the system instruction to this text (do not converse):"
-                in msgs_on[1]["content"]
+                "Apply only the system instruction to this text "
+                "(do not reply directly to the USER's message):" in msgs_on[1]["content"]
             )
             assert res_on.verdict == AIVerdict.ACCEPTED
             assert res_on.final_text == "Hello world 🎉🚀"
@@ -264,6 +267,23 @@ class TestPhase3CustomPromptsAndWarmStepper:
             msgs_off = fake_llama.create_chat_completion.call_args_list[1].kwargs["messages"]
             assert STRIP_COMMENTARY_SUFFIX not in msgs_off[0]["content"]
             assert res_off.final_text == "Output: Hello world 🎉"
+
+            # Custom user-edited system_prompt_suffix overrides default when Strip Commentary is ON
+            res_custom = engine.run_custom_prompt(
+                text="Hello world",
+                model_id="ibm-granite-4.0-nano-350m",
+                prompt_text=saved_prompt,
+                profile={
+                    "strip_commentary": True,
+                    "system_prompt_suffix": "CUSTOM GUARDRAIL: text only.",
+                    "temperature": 0.6,
+                    "similarity_threshold": 0.0,
+                },
+            )
+            msgs_custom = fake_llama.create_chat_completion.call_args_list[2].kwargs["messages"]
+            assert "CUSTOM GUARDRAIL: text only." in msgs_custom[0]["content"]
+            assert STRIP_COMMENTARY_SUFFIX not in msgs_custom[0]["content"]
+            assert res_custom.final_text == "Hello world 🌟"
 
     def test_keep_warm_override_and_finish_session_for_stepper(self):
         engine = AIEngine(model_manager=_make_fake_manager(), lifecycle_mode="cold_start")
@@ -319,3 +339,197 @@ class TestPhase3CustomPromptsAndWarmStepper:
         assert engine.is_loaded is False
         assert res.verdict == AIVerdict.ACCEPTED
         assert res.final_text == "First line fixed.\n\n\nSecond line already good."
+
+    def test_inspector_and_diagnostic_log_include_exact_input_section(self):
+        engine = AIEngine(model_manager=_make_fake_manager(), lifecycle_mode="cold_start")
+        fake_llama = mock.MagicMock()
+        fake_llama.metadata = {"general.architecture": "qwen3"}
+        fake_llama.create_chat_completion.return_value = _make_stream(["Fixed text."])
+
+        seen_inputs: list[tuple[str, str]] = []
+        with mock.patch.object(engine, "_build_llama", return_value=fake_llama):
+            res = engine.run_broom(
+                text="fixd text",
+                model_id="qwen3-0.6b",
+                profile={"system_prompt": "Proofread strictly.", "thinking_mode": False},
+                on_input=lambda s, u: seen_inputs.append((s, u)),
+            )
+
+        assert len(seen_inputs) == 1
+        sys_sent, user_sent = seen_inputs[0]
+        assert "Proofread strictly." in sys_sent
+        assert "/no_think" in sys_sent
+        assert "```text" in user_sent
+        assert "fixd text" in user_sent
+
+        block = engine.format_diagnostic_block(res)
+        assert "--- INPUT ---" in block
+        assert "[SYSTEM]" in block
+        assert "[USER]" in block
+        assert block.index("--- INPUT ---") < block.index("--- RAW OUTPUT ---")
+        assert block.index("--- RAW OUTPUT ---") < block.index("--- FINAL OUTPUT ---")
+
+        # AI Diagnostic Log (View/Copy Log) must contain the same --- INPUT --- section
+        diag_log = engine.get_ai_diagnostic_log()
+        assert "--- INPUT ---" in diag_log
+        assert "Proofread strictly." in diag_log
+        assert "fixd text" in diag_log
+
+
+class TestResourceAndContextGuardrails:
+    """Tests for Smart / Dynamic, Safe / Reject, and No Guardrails pre-flight checks."""
+
+    def test_smart_dynamic_auto_scales_context_and_respects_thinking_budget(self):
+        from tuxvox.ai_engine import estimate_required_context
+
+        # Thinking mode budgets ~3.2x input + 768 vs ~2.2x + 256 for non-thinking
+        long_text = "word " * 800  # ~1,140 tokens
+        in_nt, ctx_nt = estimate_required_context("Fix text.", long_text, thinking_mode=False)
+        in_th, ctx_th = estimate_required_context("Fix text.", long_text, thinking_mode=True)
+        assert in_nt == in_th
+        assert ctx_th > ctx_nt + 1000
+
+        mgr = _make_fake_manager()
+        engine = AIEngine(model_manager=mgr, lifecycle_mode="cold_start", guardrail_mode="smart")
+        fake_llama = mock.MagicMock()
+        fake_llama.metadata = {}
+        fake_llama.create_chat_completion.return_value = _make_stream([long_text.strip()])
+
+        with (
+            mock.patch("tuxvox.ai_engine.get_system_ram_snapshot", return_value=(4.0, 16.0, 12.0)),
+            mock.patch.object(engine, "_build_llama", return_value=fake_llama) as build_mock,
+        ):
+            res = engine.run_broom(
+                text=long_text.strip(),
+                model_id="ibm-granite-4.0-nano-350m",
+                profile={"context_window": 2048, "thinking_mode": False},
+            )
+
+        assert res.ctx_auto_scaled is True
+        assert res.context_window > 2048
+        assert build_mock.call_args.kwargs["n_ctx"] == res.context_window
+        block = engine.format_diagnostic_block(res)
+        assert "--- GUARDRAIL ---" in block
+        assert "(auto)" in block
+
+    def test_smart_dynamic_reroutes_to_smaller_installed_or_imported_gguf_on_low_ram(self):
+        mgr = _make_fake_manager()
+        mgr.get_ai_installed_size_mb.side_effect = lambda mid: (
+            2002.0 if mid == "ibm-granite-4.0-micro-3b" else 550.0
+        )
+        mgr.list_installed_ai_models.return_value = [
+            {
+                "id": "ibm-granite-4.0-micro-3b",
+                "name": "IBM Granite 4.0 Micro (3B)",
+                "path": "/fake/3b.gguf",
+                "size_mb": 2002.0,
+                "is_local": False,
+            },
+            {
+                "id": "local:MyFastImported",
+                "name": "MyFastImported (Imported)",
+                "path": "/fake/imported.gguf",
+                "size_mb": 550.0,
+                "is_local": True,
+            },
+        ]
+        mgr.resolve_ai_model_path.side_effect = lambda mid: (
+            "/fake/imported.gguf" if mid == "local:MyFastImported" else "/fake/3b.gguf"
+        )
+
+        engine = AIEngine(model_manager=mgr, lifecycle_mode="cold_start", guardrail_mode="smart")
+        fake_llama = mock.MagicMock()
+        fake_llama.metadata = {}
+        fake_llama.create_chat_completion.return_value = _make_stream(["Hello, world!"])
+
+        # Only 2.0 GB available -> 3B (~2.7 GB + 0.75 headroom) won't fit, 550 MB imported (~0.77 GB) fits!
+        with (
+            mock.patch("tuxvox.ai_engine.get_system_ram_snapshot", return_value=(6.0, 8.0, 2.0)),
+            mock.patch.object(engine, "_build_llama", return_value=fake_llama) as build_mock,
+        ):
+            res = engine.run_broom(
+                text="hello world",
+                model_id="ibm-granite-4.0-micro-3b",
+                profile={"context_window": 2048},
+            )
+
+        assert res.verdict == AIVerdict.ACCEPTED
+        assert build_mock.call_args.kwargs["model_path"] == "/fake/imported.gguf"
+        assert "MyFastImported (Imported)" in res.model_name
+        assert "rerouted" in res.guardrail_report.lower()
+        assert "--- GUARDRAIL ---" in engine.get_ai_diagnostic_log()
+
+    def test_smart_dynamic_rejects_with_report_and_backup_suggestion_when_no_smaller_model(self):
+        mgr = _make_fake_manager()
+        mgr.get_ai_installed_size_mb.return_value = 2002.0
+        mgr.list_installed_ai_models.return_value = [
+            {
+                "id": "ibm-granite-4.0-micro-3b",
+                "name": "IBM Granite 4.0 Micro (3B)",
+                "path": "/fake/3b.gguf",
+                "size_mb": 2002.0,
+                "is_local": False,
+            }
+        ]
+        engine = AIEngine(model_manager=mgr, lifecycle_mode="cold_start", guardrail_mode="smart")
+
+        with (
+            mock.patch("tuxvox.ai_engine.get_system_ram_snapshot", return_value=(6.0, 8.0, 2.0)),
+            mock.patch.object(engine, "_build_llama") as build_mock,
+        ):
+            res = engine.run_broom(
+                text="hello world",
+                model_id="ibm-granite-4.0-micro-3b",
+                profile={"context_window": 2048},
+            )
+
+        build_mock.assert_not_called()
+        assert res.verdict == AIVerdict.REJECTED_MEMORY
+        assert "Smart / Dynamic" in res.guardrail_report
+        assert "6.0 / 8.0 GB used (2.0 GB available)" in res.guardrail_report
+        assert "backup smaller model" in res.guardrail_report
+        # Report is logged in both AI Inspector formatter and AI Diagnostic Log
+        assert "--- GUARDRAIL ---" in engine.format_diagnostic_block(res)
+        assert "--- GUARDRAIL ---" in engine.get_ai_diagnostic_log()
+
+    def test_safe_reject_enforces_context_and_memory_strictly_while_none_bypasses(self):
+        mgr = _make_fake_manager()
+        mgr.get_ai_installed_size_mb.return_value = 2002.0
+        long_text = "word " * 900  # exceeds 2048 context window
+
+        # Safe / Reject rejects over-context immediately
+        engine_safe = AIEngine(
+            model_manager=mgr, lifecycle_mode="cold_start", guardrail_mode="safe"
+        )
+        with (
+            mock.patch("tuxvox.ai_engine.get_system_ram_snapshot", return_value=(2.0, 16.0, 14.0)),
+            mock.patch.object(engine_safe, "_build_llama") as build_mock,
+        ):
+            res_ctx = engine_safe.run_broom(
+                text=long_text.strip(),
+                model_id="ibm-granite-4.0-micro-3b",
+                profile={"context_window": 2048},
+            )
+        build_mock.assert_not_called()
+        assert res_ctx.verdict == AIVerdict.REJECTED_CONTEXT
+        assert "Safe / Reject" in res_ctx.guardrail_report
+
+        # No Guardrails bypasses RAM & context checks completely
+        engine_none = AIEngine(
+            model_manager=mgr, lifecycle_mode="cold_start", guardrail_mode="none"
+        )
+        fake_llama = mock.MagicMock()
+        fake_llama.metadata = {}
+        fake_llama.create_chat_completion.return_value = _make_stream(["Hello, world!"])
+        with (
+            mock.patch("tuxvox.ai_engine.get_system_ram_snapshot", return_value=(7.8, 8.0, 0.2)),
+            mock.patch.object(engine_none, "_build_llama", return_value=fake_llama) as build_mock,
+        ):
+            res_none = engine_none.run_broom(
+                text="hello world",
+                model_id="ibm-granite-4.0-micro-3b",
+                profile={"context_window": 2048},
+            )
+        assert build_mock.call_count == 1
+        assert res_none.verdict == AIVerdict.ACCEPTED
+        assert res_none.guardrail_report == ""

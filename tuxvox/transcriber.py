@@ -599,7 +599,6 @@ class Transcriber:
         audio_path: str,
         model_name: str,
         language: str | None = None,
-        word_timestamps: bool = False,  # noqa: ARG002
         punctuation: bool = True,
         catchwords_mode: bool = False,
         catchwords: list[dict] | None = None,

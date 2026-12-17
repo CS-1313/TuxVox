@@ -148,7 +148,9 @@ def test_safe_extract_tar_strips_top_dir_and_blocks_traversal():
 def test_evaluate_ram_suitability():
     assert evaluate_ram_suitability(4.0, 16.0)[0] == "recommended"
     assert evaluate_ram_suitability(4.0, 6.0)[0] == "compatible"
-    assert evaluate_ram_suitability(12.0, 8.0)[0] == "heavy"
+    level, label = evaluate_ram_suitability(12.0, 8.0)
+    assert level == "heavy"
+    assert label == "Rec. 12 GB+ RAM"
 
 
 def test_ai_catalog_urls_and_local_gguf_import():

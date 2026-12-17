@@ -86,7 +86,9 @@ class TestConfig:
         assert cfg.get("model") == "whisper-base"
         assert cfg.get("punctuation") is True
         assert cfg.get("language") == "auto"
-        assert cfg.get("show_confidence") is False
+        assert cfg.get("show_confidence") is None
+        assert cfg.get("streaming_speed") is None
+        assert cfg.get("confidence_threshold") is None
         assert cfg.get("dictation_mode") == "live_streaming"
         assert cfg.get("auto_stop_silence") is False
         assert cfg.get("silence_duration_sec") == pytest.approx(2.0)

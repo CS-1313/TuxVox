@@ -2,9 +2,9 @@
   <img src="data/tuxvox-logo.png" alt="TuxVox Logo" width="100%">
 </p>
 
-# 🎙 TuxVox
+# TuxVox — Offline Linux Speech-to-Text (STT)
 
-**A fast, private, CPU-only offline speech-to-text suite for Linux.**
+**A fast, private, CPU-only offline speech-to-text (STT) suite for Linux.**
 
 TuxVox lets you dictate into a built-in notepad or directly into **any** focused Linux application (Wayland or X11). Powered by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), it supports both **NVIDIA Parakeet** (ultra-fast CPU & true live streaming) and **OpenAI Whisper** (99+ languages), plus an **opt-in Experimental Local AI** proofreading and custom-prompt engine powered by embedded [llama.cpp](https://github.com/abetlen/llama-cpp-python) — with zero telemetry, zero cloud accounts, and zero background LLM daemons.
 
@@ -21,14 +21,15 @@ TuxVox lets you dictate into a built-in notepad or directly into **any** focused
 
 - **Unified CPU-Only ONNX Speech Engines (`sherpa-onnx`)** — choose from 8 curated **NVIDIA Parakeet** and **OpenAI Whisper** ONNX models with no PyTorch or `ffmpeg` dependencies
 - **Live Streaming Preview & Transcribe on Stop** — watch speech appear live as you talk (true streaming with Parakeet Unified 0.6B, rolling preview with offline models) followed by a full-utterance accuracy pass, plus optional **Auto-Stop on Silence**
-- **Inline Mode & Global Hotkey (Wayland + X11)** — press a customizable shortcut (`Ctrl+Shift+L` by default) from anywhere to dictate directly into your active window via `evdev` + `/dev/uinput` with audio chimes
-- **Unified 5-Tab GTK4 / libadwaita Workspace** — clean responsive UI with native light/dark theme support: **Test Field**, **Engines**, **Settings**, **Custom**, and **Setup**
+- **Inline Mode & Global Hotkey (Wayland + X11)** — press a customizable combo (`Ctrl+Shift+L` default) or double-tap / triple-tap a single key (`Right Ctrl ×2`, `Left Shift ×3`, or `Fn ×2` where hardware exposes `Fn`) from anywhere to dictate directly into your active window via `evdev` + `/dev/uinput` with audio chimes
+- **Unified 5-Tab GTK4 / libadwaita Workspace** — clean responsive UI with native light/dark theme support: **Test Field**, **Engines**, **Custom**, **Settings**, and **Setup**
 - **Opt-In Experimental Local AI Cleaning (Embedded `llama.cpp`)** — disabled by default for lightweight Pure-STT mode; when enabled, unlocks:
   - **🧹 Broom Proofreading** in **Sentence-by-Sentence Stepper** (`Sentence X of Y` with `Cancel | Skip | Retry | Accept`) or **Whole Input** mode
-  - **✨ Custom Prompts** via a scrollable dropdown in `Test Field` with full CRUD management, independent tuning profile, and **Strip Commentary**
+  - **✨ Custom Prompts** via a scrollable dropdown in `Test Field` with full CRUD management, independent tuning profile, and an editable **Custom Prompts System Prompt** (`Strip Commentary` + `Reset to Default`)
   - **Clean Clipboard** and hands-free **Auto-Groom** (for Test Field and Inline Mode)
-  - **11 Curated Q4_K_M GGUF Models + Local `.gguf` Import**
-  - **AI Inspector** live auto-scrolling diagnostic terminal, true mid-generation **`⏹ Stop AI`**, and built-in anti-hallucination safeguards (fenced wrappers, `<think>` stripping, similarity guard, repetition-loop abort, and generation-only timeout)
+  - **11 Curated Q4_K_M GGUF Models + Local `.gguf` Import** (Non-Thinking models recommended at the top, Thinking / Reasoning models separated below)
+  - **Pre-Flight Resource & Context Guardrails** (`Smart / Dynamic`, `Safe / Reject`, or `No Guardrails`) that check live Linux available RAM, auto-scale context up to 16,384 tokens, or reroute to a smaller installed/imported `.gguf` on low RAM
+  - **AI Inspector** live auto-scrolling diagnostic terminal showing `--- GUARDRAIL ---`, `--- INPUT ---` (exact system + user prompt), `--- RAW OUTPUT ---`, and `--- FINAL OUTPUT ---`, plus true mid-generation **`⏹ Stop AI`** and anti-hallucination safeguards
 - **Voice Macros (Catchwords)** — replace spoken phrases with custom punctuation or text snippets (e.g., `"exclamation point"` → `"!"`, `"my email"` → `"you@example.com"`), with contraction- and hyphen-safe punctuation stripping
 - **Configurable Memory Lifecycle** — **Cold Start / Dump** (default — frees RAM immediately after use) or **Keep Warm** with a configurable idle timeout and manual unload/eject controls for both Speech and AI engines
 - **Hardware-Aware Model Recommendations & Readiness Checklist** — detects your RAM and CPU threads to recommend a well-matched speech engine, and checks microphone, `/dev/uinput`, speech model, and AI runtime readiness in-app
@@ -41,9 +42,9 @@ TuxVox lets you dictate into a built-in notepad or directly into **any** focused
 | Tab | What's Inside |
 |-----|---------------|
 | **Test Field** | Default landing notepad with `Start Recording`, `Undo`, `🧹 Broom`, `Copy`, `Paste / Clean Clipboard`, `Clear`, a `Voice \| Custom Prompts` control bar (with scrollable Custom Prompts dropdown when Local AI is enabled), inline Review / `Sentence X of Y` Stepper, collapsible **AI Inspector** terminal, and live status bar (`🔒 100% Offline & Private`). |
-| **Engines** | **50/50 split:** **Speech Engines** (hardware recommendation + download/select/delete for all 8 Parakeet & Whisper ONNX models) and **AI Engines** (gated cleanly while Local AI is off; 11 curated GGUF models across 3 tiers + local `.gguf` import). |
-| **Settings** | **50/50 split:** **Speech Settings** (Dictation Mode, Auto-Stop on Silence, Speech Memory Lifecycle, Microphone & live level meter + Auto-Configure wizard, Language/Confidence capability gating, Punctuation, Paragraph Mode, Inline Mode, History) and **AI Settings** (Experimental Local AI master toggle, Active AI Model, AI Memory Lifecycle, Auto-Groom, Diagnostic Logs, and independent **Broom** vs **Custom Prompts** tuning profiles). |
+| **Engines** | **50/50 split:** **Speech Engines** (hardware recommendation + download/select/delete for all 8 Parakeet & Whisper ONNX models) and **AI Engines** (gated cleanly while Local AI is off; Non-Thinking recommended models at top, Thinking models below, plus local `.gguf` import). |
 | **Custom** | **50/50 split:** **Catchwords** (toggle + search + add/edit/delete voice macros) and **Custom Prompts** (search + add/edit/delete up to 24-character titled AI prompt templates, plus `Emojify` starter prompt). |
+| **Settings** | **50/50 split:** **Speech Settings** (Dictation Mode, Auto-Stop on Silence, Speech Memory Lifecycle, Microphone & live level meter + Auto-Configure wizard, Language capability gating, Punctuation, Paragraph Mode, Inline Mode with combo + double/triple-tap shortcuts, History) and **AI Settings** (Experimental Local AI master toggle, Active AI Model, AI Memory Lifecycle, Resource & Context Guardrails, Diagnostic Logs, and independent **Broom** vs **Custom Prompts** tuning profiles). |
 | **Setup** | Live **System Readiness Checklist** (Microphone, `/dev/uinput`, Speech Engine, Local AI), in-app scrollable **View Diagnostic Log** viewer (Full / Redacted toggle) + **Copy Redacted / Full Log**, Update command, Bug Report link, and Uninstall guide. |
 
 ---
@@ -115,7 +116,7 @@ All speech models are managed under `~/.local/share/tuxvox/models/speech-models/
 | **Whisper Small** | 610 MB | ~650 MB | Balanced | ★★★★☆ | Multilingual (99+) | Strong accuracy for 8 GB+ RAM systems |
 | **Whisper Large-v3-Turbo (Quantized)** | 538 MB | ~1.4 GB | Moderate | ★★★★★ | Multilingual (99+) | Quantized INT8 near-flagship accuracy (12 GB+ RAM recommended) |
 
-> Use **Recommend** in **Engines → Speech Engines** for an automatic suggestion tailored to your system's RAM and CPU thread count. Language and Word Confidence controls in **Settings** automatically adapt to the active model's capabilities.
+> Use **Recommend** in **Engines → Speech Engines** for an automatic suggestion tailored to your system's RAM and CPU thread count. Language controls in **Settings** automatically adapt to the active model's capabilities.
 
 ---
 
@@ -129,11 +130,10 @@ To enable it:
 
 ### Curated Local AI Models (`Q4_K_M` GGUF · Embedded `llama.cpp`)
 
-| Tier | Models | Download Range | Min RAM |
-|------|--------|----------------|---------|
-| **Fast Non-Thinking / Low-RAM** *(Recommended Starting Point)* | IBM Granite 4.0 Nano (350M), Qwen3-0.6B, Qwen3.5-0.8B, Gemma 3-1B, IBM Granite 4.0 Nano (1B) | 212 – 859 MB | 4 GB+ |
-| **Thinking / Reasoning-Capable** | LFM2.5-1.2B-Thinking, Qwen3-1.7B, DeepSeek-R1-Distill-Qwen-1.5B | 697 – 1,066 MB | 8 GB+ |
-| **Higher-Capacity Desktops** | Qwen3.5-2B, LFM2.5-2.6B, IBM Granite 4.0 Micro (3B) | 1,222 – 2,002 MB | 16 GB+ |
+| Group | Models (Lightest → Heaviest) | Download Range | Recommended RAM |
+|-------|------------------------------|----------------|-----------------|
+| **Non-Thinking Models** *(Recommended for Most Users)* | IBM Granite 4.0 Nano (350M), Qwen3-0.6B, Qwen3.5-0.8B, Gemma 3-1B, IBM Granite 4.0 Nano (1B), Qwen3.5-2B, LFM2.5-2.6B, IBM Granite 4.0 Micro (3B) | 212 – 2,002 MB | 4 – 16 GB+ Rec. |
+| **Thinking / Reasoning Models** *(Experimental / Advanced)* | LFM2.5-1.2B-Thinking, Qwen3-1.7B, DeepSeek-R1-Distill-Qwen-1.5B | 697 – 1,066 MB | 8 GB+ Rec. |
 
 ### What Local AI Unlocks
 
@@ -143,12 +143,14 @@ To enable it:
 - **✨ Custom Prompts:**
   - Create, edit, and delete reusable prompt templates in **Custom → Custom Prompts** (includes a starter **Emojify** prompt).
   - Switch the **Test Field** control bar to **✨ Custom Prompts**, pick any prompt from the scrollable dropdown, and click **✨ Run Prompt** (click **⏹ Stop AI** anytime to abort mid-generation).
-  - Includes an independent **Custom Prompts AI Profile** (`Settings → AI Settings`) with **Strip Commentary** enabled by default and similarity filtering disabled so creative rewrites aren't rejected.
+  - Includes an independent **Custom Prompts AI Profile** (`Settings → AI Settings`) with **Strip Commentary** enabled by default, an editable **Custom Prompts System Prompt** (+ `Reset to Default`), and similarity filtering disabled so creative rewrites aren't rejected.
+- **Pre-Flight Resource & Context Guardrails:**
+  - Choose **Smart / Dynamic** *(Default — auto-scales context up to 16,384 tokens and reroutes to a smaller installed/imported `.gguf` when RAM is tight)*, **Safe / Reject** *(strictly enforces configured context & RAM limits)*, or **No Guardrails** *(runs without pre-flight checks)*.
 - **Clean Clipboard & Auto-Groom:**
   - **Clean Clipboard** pastes clipboard text into `Test Field` and immediately launches Broom.
   - **Auto-Groom** (opt-in) automatically proofreads each finished dictation in `Test Field` and **Inline Mode**, safely falling back to raw speech-to-text if any safeguard rejects or aborts the output.
 - **AI Inspector & Anti-Hallucination Safeguards:**
-  - A collapsible dark monospace **AI Inspector** streams raw tokens live and pauses auto-scrolling if you scroll up (`Jump to Bottom` button included).
+  - A collapsible dark monospace **AI Inspector** (and **View / Copy AI Log**) shows `--- GUARDRAIL ---` (live RAM snapshot & adjustments), `--- INPUT ---` (exact `[SYSTEM]` + `[USER]` messages injected into `llama.cpp`), live streaming `--- RAW OUTPUT ---`, and `--- FINAL OUTPUT ---`.
   - Every AI pass enforces fenced input wrapping, `<think>` / orphan `</think>` stripping, echo/intro-label cleanup, a 4× consecutive multi-word repetition-loop abort (`LOOP_ABORTED`), similarity drift filtering for Broom, and a generation-only timeout that never cuts off model loading.
 
 ---
@@ -183,7 +185,7 @@ This loads the `uinput` kernel module (now and on boot), adds your user to the `
 
 ### Using Inline Mode
 
-1. Open **Settings → Speech Settings** and enable **Inline Mode** (customize the shortcut with **Record Shortcut** — default `Ctrl+Shift+L`).
+1. Open **Settings → Speech Settings** and enable **Inline Mode** (customize **Record Shortcut** with any combo like `Ctrl+Shift+L`, or double-tap / triple-tap a single key such as `Right Ctrl (×2)` or `Left Shift (×3)`).
 2. Click into any application where you want to type.
 3. Press your hotkey — hear the **start** chime and speak.
 4. Press your hotkey again — hear the **stop** chime, then the **complete** chime once text is typed (with optional **Auto-Groom** cleanup if enabled).

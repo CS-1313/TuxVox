@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=TuxVox
-Comment=Speech to text — dictate and transcribe with ease
+Comment=100% Offline Linux Speech-to-Text (STT) Suite
 Exec=tuxvox
 Icon=org.tuxvox.TuxVox
 Terminal=false
 Type=Application
 Categories=Audio;Utility;GTK;
-Keywords=speech;text;transcription;dictation;whisper;
+Keywords=stt;speech-to-text;speech;text;transcription;dictation;voice-typing;whisper;parakeet;offline;
 StartupWMClass=org.tuxvox.TuxVox

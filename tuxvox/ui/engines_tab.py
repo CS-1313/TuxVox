@@ -261,18 +261,36 @@ class EnginesTab(Gtk.Box):
         self._local_ai_group.set_visible(False)
         catalog_page.add(self._local_ai_group)
 
-        # Curated 3 tiers
-        tiers = [
-            ("fast", "Fast Non-Thinking / Low-RAM (Recommended Starting Point)"),
-            ("thinking", "Thinking / Reasoning-Capable"),
-            ("high_capacity", "Higher-Capacity (16 GB+ RAM Desktops)"),
-        ]
-        for tier_key, tier_title in tiers:
-            group = Adw.PreferencesGroup(title=tier_title)
-            for spec in AI_MODELS.values():
-                if spec.tier == tier_key:
-                    group.add(self._build_ai_model_row(spec))
-            catalog_page.add(group)
+        # Curated models separated cleanly: Non-Thinking first (recommended), Thinking below
+        non_thinking_group = Adw.PreferencesGroup(
+            title="Non-Thinking Models (Recommended for Most Users)",
+            description=(
+                "Fastest and most consistent for dictation cleanup and custom prompts. "
+                "Ordered from lightest to highest capacity."
+            ),
+        )
+        non_thinking_specs = sorted(
+            [spec for spec in AI_MODELS.values() if not spec.supports_thinking],
+            key=lambda s: s.download_size_mb,
+        )
+        for spec in non_thinking_specs:
+            non_thinking_group.add(self._build_ai_model_row(spec))
+        catalog_page.add(non_thinking_group)
+
+        thinking_group = Adw.PreferencesGroup(
+            title="Thinking / Reasoning Models (Experimental / Advanced)",
+            description=(
+                "Emit internal reasoning steps before answering. Slower on CPU and more "
+                "finicky than non-thinking models; best for complex restructuring."
+            ),
+        )
+        thinking_specs = sorted(
+            [spec for spec in AI_MODELS.values() if spec.supports_thinking],
+            key=lambda s: s.download_size_mb,
+        )
+        for spec in thinking_specs:
+            thinking_group.add(self._build_ai_model_row(spec))
+        catalog_page.add(thinking_group)
 
         self._ai_stack.add_named(catalog_page, "catalog")
         return self._ai_stack

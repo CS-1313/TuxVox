@@ -245,6 +245,7 @@ class InlineManager:
                 mode=self._config.get("ai_memory_lifecycle") or "cold_start",
                 idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
             )
+            ai_engine.configure_guardrail(self._config.get("ai_resource_guardrail") or "smart")
             profile = self._config.get("ai_broom_profile") or {}
             res = ai_engine.run_broom_auto(
                 text=text,
@@ -281,7 +282,6 @@ class InlineManager:
                 audio_path=audio_path,
                 model_name=model_id,
                 language=language if language != "auto" else None,
-                word_timestamps=False,
                 punctuation=punctuation,
                 catchwords_mode=catchwords_mode,
                 catchwords=catchwords,

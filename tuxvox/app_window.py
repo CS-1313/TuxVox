@@ -16,8 +16,8 @@
 Houses the native libadwaita top-tab shell:
   1. Test Field (default landing tab)
   2. Engines (50/50 Speech Engines | AI Engines)
-  3. Settings (50/50 Speech Settings | AI Settings)
-  4. Custom (50/50 Catchwords | Custom Prompts)
+  3. Custom (50/50 Catchwords | Custom Prompts)
+  4. Settings (50/50 Speech Settings | AI Settings)
   5. Setup (Readiness Checklist, Log Viewer, Update & Uninstall)
 """
 
@@ -59,6 +59,7 @@ class AppWindow(Adw.ApplicationWindow):
             model_manager=self._transcriber.model_manager,
             lifecycle_mode=self._config.get("ai_memory_lifecycle") or "cold_start",
             idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
+            guardrail_mode=self._config.get("ai_resource_guardrail") or "smart",
         )
         self._ai_engine.set_on_status_change(lambda: GLib.idle_add(self.refresh_ai_memory_status))
 
@@ -122,8 +123,8 @@ class AppWindow(Adw.ApplicationWindow):
         pages = [
             ("test_field", "Test Field", "document-edit-symbolic", self._test_field_tab),
             ("engines", "Engines", "drive-harddisk-symbolic", self._engines_tab),
-            ("settings", "Settings", "preferences-system-symbolic", self._settings_tab),
             ("custom", "Custom", "edit-find-replace-symbolic", self._custom_tab),
+            ("settings", "Settings", "preferences-system-symbolic", self._settings_tab),
             ("setup", "Setup", "emblem-ok-symbolic", self._setup_tab),
         ]
         for name, title, icon, widget in pages:

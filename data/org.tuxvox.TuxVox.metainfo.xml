@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>org.tuxvox.TuxVox</id>
   <name>TuxVox</name>
-  <summary>100% offline, CPU-only speech-to-text suite for Linux</summary>
+  <summary>100% offline, CPU-only Linux Speech-to-Text (STT) suite</summary>
 
   <description>
     <p>
@@ -38,6 +38,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.0" date="2026-12-17">
+      <description>
+        <p>v0.6.0: Double-tap and triple-tap global Record Shortcuts (Left/Right modifiers and Fn), pre-flight Resource &amp; Context Guardrails (Smart/Dynamic auto-scaling up to 16,384 tokens and smaller installed GGUF rerouting, Safe/Reject, No Guardrails), --- INPUT --- and --- GUARDRAIL --- AI Inspector and log diagnostics, editable Custom Prompts system guardrail, Non-Thinking-first AI catalog with Rec. RAM badges, uncropped ReadableComboRow dropdowns, reordered 5-tab bar, and retired legacy cadence/confidence settings.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-17">
       <description>
         <p>v0.5.0: Unified 5-tab GTK4/libadwaita UI, CPU-only sherpa-onnx Parakeet and Whisper speech engines with live streaming preview, XDG model storage, clean uninstaller, and opt-in Experimental Local AI Cleaning (embedded llama.cpp, Broom Sentence-by-Sentence Stepper, Custom Prompts, Clean Clipboard, Auto-Groom, and AI Inspector).</p>
@@ -65,10 +70,13 @@
   </categories>
 
   <keywords>
+    <keyword>stt</keyword>
+    <keyword>speech-to-text</keyword>
     <keyword>speech</keyword>
     <keyword>text</keyword>
     <keyword>transcription</keyword>
     <keyword>dictation</keyword>
+    <keyword>voice-typing</keyword>
     <keyword>whisper</keyword>
     <keyword>parakeet</keyword>
     <keyword>offline</keyword>

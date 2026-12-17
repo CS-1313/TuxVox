@@ -54,7 +54,6 @@ class SpeechModelSpec:
     language_mode: str  # "english_only" | "multilingual_selectable" | "multilingual_auto"
     languages_summary: str
     supports_true_streaming: bool
-    supports_confidence: bool
     description: str
 
 
@@ -100,7 +99,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="english_only",
         languages_summary="English",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "Compact NVIDIA Parakeet TDT 110M English transducer (INT8). "
             "Extremely fast on CPU with native punctuation and capitalization."
@@ -124,7 +122,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="english_only",
         languages_summary="English (Streaming + Offline)",
         supports_true_streaming=True,
-        supports_confidence=False,
         description=(
             "NVIDIA Parakeet Unified 0.6B (INT8, 560ms streaming). Delivers true "
             "low-latency live streaming in Test Field plus full-utterance accuracy for Inline Mode."
@@ -147,7 +144,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="multilingual_auto",
         languages_summary="~25 European languages (Auto)",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "High-accuracy multilingual Parakeet TDT v3 (INT8) with automatic "
             "language detection across ~25 European languages and native punctuation."
@@ -169,7 +165,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="multilingual_selectable",
         languages_summary="Multilingual (99+ languages)",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "Smallest multilingual Whisper ONNX model. Ideal for older or "
             "low-RAM Linux machines when instant response matters most."
@@ -190,7 +185,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="english_only",
         languages_summary="English",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "English-specialized Whisper Tiny ONNX model. Slightly sharper "
             "English recognition than multilingual Tiny at the same tiny footprint."
@@ -211,7 +205,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="multilingual_selectable",
         languages_summary="Multilingual (99+ languages)",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "Balanced everyday multilingual Whisper ONNX model. Runs smoothly "
             "on modest CPUs while handling clear dictation reliably."
@@ -232,7 +225,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="multilingual_selectable",
         languages_summary="Multilingual (99+ languages)",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "Strong multilingual accuracy with moderate CPU latency. "
             "Recommended for systems with 8 GB+ RAM."
@@ -253,7 +245,6 @@ SPEECH_MODELS: dict[str, SpeechModelSpec] = {
         language_mode="multilingual_selectable",
         languages_summary="Multilingual (99+ languages)",
         supports_true_streaming=False,
-        supports_confidence=False,
         description=(
             "Quantized INT8 Whisper Large-v3-Turbo. Near-flagship multilingual "
             "accuracy at a fraction of full Large-v3 CPU latency (12 GB+ RAM recommended)."
@@ -452,7 +443,7 @@ AI_MODELS: dict[str, AIModelSpec] = {
         download_size_mb=1222,
         min_ram_gb=16.0,
         supports_thinking=False,
-        description="Stronger language fidelity and custom-prompt following for 16 GB+ desktops.",
+        description="Stronger language fidelity and custom-prompt following (recommended for 16 GB+ RAM).",
     ),
     "lfm2.5-2.6b": AIModelSpec(
         id="lfm2.5-2.6b",
@@ -469,7 +460,7 @@ AI_MODELS: dict[str, AIModelSpec] = {
         download_size_mb=1597,
         min_ram_gb=16.0,
         supports_thinking=False,
-        description="High-quality hybrid architecture with strong CPU throughput on 16 GB+ machines.",
+        description="High-quality hybrid architecture with strong CPU throughput (recommended for 16 GB+ RAM).",
     ),
     "ibm-granite-4.0-micro-3b": AIModelSpec(
         id="ibm-granite-4.0-micro-3b",
@@ -486,7 +477,7 @@ AI_MODELS: dict[str, AIModelSpec] = {
         download_size_mb=2002,
         min_ram_gb=16.0,
         supports_thinking=False,
-        description="Top-tier local proofreading and creative prompt adherence for 16 GB+ desktops.",
+        description="Top-tier local proofreading and creative prompt adherence (recommended for 16 GB+ RAM).",
     ),
 }
 
@@ -1026,4 +1017,4 @@ def evaluate_ram_suitability(min_ram_gb: float, system_ram_gb: float) -> tuple[s
         return "recommended", "Great fit"
     if system_ram_gb >= min_ram_gb:
         return "compatible", "Compatible"
-    return "heavy", f"Needs {min_ram_gb:.0f} GB+ RAM"
+    return "heavy", f"Rec. {min_ram_gb:.0f} GB+ RAM"

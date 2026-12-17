@@ -35,6 +35,8 @@ class AIVerdict:
     ACCEPTED = "ACCEPTED"
     NO_CHANGES = "NO_CHANGES"
     REJECTED_SIMILARITY = "REJECTED_SIMILARITY"
+    REJECTED_MEMORY = "REJECTED_MEMORY"
+    REJECTED_CONTEXT = "REJECTED_CONTEXT"
     EMPTY_OUTPUT = "EMPTY_OUTPUT"
     TRUNCATED_IN_THINKING = "TRUNCATED_IN_THINKING"
     LOOP_ABORTED = "LOOP_ABORTED"
@@ -48,7 +50,10 @@ class AIVerdict:
 # ---------------------------------------------------------------------------
 
 _BROOM_WRAPPER_HEADER = "Proofread only (do not reply or answer):"
-_CUSTOM_WRAPPER_HEADER = "Apply the system instruction to this text (do not converse):"
+_CUSTOM_WRAPPER_HEADER = (
+    "Apply only the system instruction to this text "
+    "(do not reply directly to the USER's message):"
+)
 
 
 def wrap_user_input(text: str, mode: str = "broom") -> str:
@@ -135,7 +140,8 @@ _OPEN_THINK_RE = re.compile(r"<(?:think|thought)>.*$", re.IGNORECASE | re.DOTALL
 
 _ECHOED_HEADERS_RE = re.compile(
     r"^\s*(?:Proofread only \(do not reply or answer\)|"
-    r"Apply the system instruction to this text \(do not converse\))\s*:?\s*\n?",
+    r"Apply (?:only )?the system instruction to this text "
+    r"\(do not (?:converse|reply directly to the USER's message)\))\s*:?\s*\n?",
     re.IGNORECASE,
 )
 

@@ -36,7 +36,16 @@ class TestPromptWrapper:
     def test_custom_fenced_wrapper(self):
         wrapped = wrap_user_input("Hello world", mode="custom")
         assert wrapped.startswith(
-            "Apply the system instruction to this text (do not converse):\n```text\n"
+            "Apply only the system instruction to this text "
+            "(do not reply directly to the USER's message):\n```text\n"
+        )
+        # Echoed custom wrapper header is cleanly stripped
+        echoed = (
+            "Apply only the system instruction to this text "
+            "(do not reply directly to the USER's message):\n```text\nHello world!\n```"
+        )
+        assert (
+            clean_model_output(echoed, "Hello world", strip_intro_labels=False) == "Hello world!"
         )
 
 

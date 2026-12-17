@@ -235,12 +235,13 @@ cat > "$DESKTOP_DIR/org.tuxvox.TuxVox.desktop" << DESKTOP
 [Desktop Entry]
 Version=1.0
 Name=TuxVox
-Comment=Offline CPU Speech-to-Text Suite for Linux
+Comment=100% Offline Linux Speech-to-Text (STT) Suite
 Exec=$SCRIPT_DIR/run.sh
 Icon=org.tuxvox.TuxVox
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;
+Keywords=stt;speech-to-text;speech;text;transcription;dictation;voice-typing;whisper;parakeet;offline;
 StartupNotify=true
 StartupWMClass=org.tuxvox.TuxVox
 DESKTOP

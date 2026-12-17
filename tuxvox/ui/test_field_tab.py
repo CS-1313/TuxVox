@@ -53,6 +53,7 @@ from tuxvox.sentence_splitter import (
     split_sentences_smart,
 )
 from tuxvox.transcriber import StreamingSession, TranscriptionResult
+from tuxvox.ui.widgets import make_uncropped_dropdown_list_factory
 
 if TYPE_CHECKING:
     from tuxvox.app_window import AppWindow
@@ -82,9 +83,6 @@ class TestFieldTab(Gtk.Box):
         self._preview_stop_event: threading.Event | None = None
         self._live_start_mark: Gtk.TextMark | None = None
         self._live_end_mark: Gtk.TextMark | None = None
-        self._stream_words: list[dict] = []
-        self._stream_index = 0
-        self._stream_timeout_id: int | None = None
         self._last_transcribed_text = ""
 
         # Local AI Broom / Custom Prompts / Review / Stepper / Hacker Terminal state
@@ -249,6 +247,9 @@ class TestFieldTab(Gtk.Box):
         self._prompts_dropdown.set_size_request(240, 38)
         self._prompts_dropdown.set_expression(
             Gtk.PropertyExpression.new(Gtk.StringObject, None, "string")
+        )
+        self._prompts_dropdown.set_list_factory(
+            make_uncropped_dropdown_list_factory(self._prompts_dropdown)
         )
         self._prompts_dropdown.connect("notify::selected", self._on_prompt_selection_changed)
         prompts_bar.append(self._prompts_dropdown)
@@ -494,12 +495,6 @@ class TestFieldTab(Gtk.Box):
 
     def _create_text_tags(self) -> None:
         tag_table = self._text_buffer.get_tag_table()
-
-        low_conf_tag = Gtk.TextTag(name="low-confidence")
-        low_conf_tag.set_property(
-            "foreground-rgba", Gdk.RGBA(red=0.6, green=0.6, blue=0.6, alpha=0.6)
-        )
-        tag_table.add(low_conf_tag)
 
         live_tag = Gtk.TextTag(name="live-preview")
         live_tag.set_property("style", Pango.Style.ITALIC)
@@ -858,12 +853,28 @@ class TestFieldTab(Gtk.Box):
 
     def _inspector_reset_stream(self, header_label: str) -> None:
         self._inspector_auto_scroll = True
+        self._inspector_stream_header = header_label
         self._jump_bottom_btn.set_visible(False)
         ts = datetime.now().strftime("%H:%M:%S")
         self._inspector_buffer.set_text(
             f"[{ts}] {header_label} | Loading model…\n--- RAW OUTPUT ---\n"
         )
         GLib.idle_add(self._scroll_inspector_to_bottom)
+
+    def _inspector_show_input(self, system_prompt: str, user_message: str) -> bool:
+        """Display the exact --- INPUT --- block above --- RAW OUTPUT --- as soon as inference begins."""
+        ts = datetime.now().strftime("%H:%M:%S")
+        header_label = getattr(self, "_inspector_stream_header", "AI")
+        self._inspector_buffer.set_text(
+            f"[{ts}] {header_label} | Running…\n"
+            f"--- INPUT ---\n"
+            f"[SYSTEM]\n{system_prompt}\n\n"
+            f"[USER]\n{user_message}\n"
+            f"--- RAW OUTPUT ---\n"
+        )
+        if self._inspector_auto_scroll:
+            self._scroll_inspector_to_bottom()
+        return False
 
     def _inspector_append_token(self, token: str) -> bool:
         end_iter = self._inspector_buffer.get_end_iter()
@@ -937,6 +948,9 @@ class TestFieldTab(Gtk.Box):
             mode=self._config.get("ai_memory_lifecycle") or "cold_start",
             idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
         )
+        self._win._ai_engine.configure_guardrail(
+            self._config.get("ai_resource_guardrail") or "smart"
+        )
         self._run_stepper_sentence(idx=0, is_retry=False)
 
     def _run_stepper_sentence(self, idx: int, is_retry: bool = False) -> None:
@@ -977,6 +991,9 @@ class TestFieldTab(Gtk.Box):
                         f"🧹 Sentence {idx + 1} of {total}…",
                     )
 
+            def on_input(sys_p: str, usr_m: str) -> None:
+                GLib.idle_add(self._inspector_show_input, sys_p, usr_m)
+
             def on_token(delta: str) -> None:
                 GLib.idle_add(self._inspector_append_token, delta)
 
@@ -991,6 +1008,7 @@ class TestFieldTab(Gtk.Box):
                 chunk_count=total,
                 on_stage=on_stage,
                 on_token=on_token,
+                on_input=on_input,
             )
             GLib.idle_add(self._on_stepper_sentence_finished, idx, res)
 
@@ -1011,6 +1029,15 @@ class TestFieldTab(Gtk.Box):
         if v == AIVerdict.CANCELLED:
             self._finish_sentence_stepper(toast="AI stepper stopped (Stop AI).")
             return False
+        if v in (AIVerdict.REJECTED_MEMORY, AIVerdict.REJECTED_CONTEXT):
+            self._finish_sentence_stepper(
+                toast=result.guardrail_notice
+                or "Request blocked by Resource Guardrail — see AI Inspector."
+            )
+            return False
+
+        if result.guardrail_notice:
+            self._win.show_toast(result.guardrail_notice)
 
         prof = self._config.get("ai_broom_profile") or {}
         review_mode = prof.get("sentence_review_mode") or "auto"
@@ -1111,6 +1138,9 @@ class TestFieldTab(Gtk.Box):
             mode=self._config.get("ai_memory_lifecycle") or "cold_start",
             idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
         )
+        self._win._ai_engine.configure_guardrail(
+            self._config.get("ai_resource_guardrail") or "smart"
+        )
         profile = self._config.get("ai_broom_profile") or {}
 
         def _worker():
@@ -1119,6 +1149,9 @@ class TestFieldTab(Gtk.Box):
                     GLib.idle_add(
                         self.set_status_transcribing, f"🧹 Cleaning with {model_display}…"
                     )
+
+            def on_input(sys_p: str, usr_m: str) -> None:
+                GLib.idle_add(self._inspector_show_input, sys_p, usr_m)
 
             def on_token(delta: str) -> None:
                 GLib.idle_add(self._inspector_append_token, delta)
@@ -1130,6 +1163,7 @@ class TestFieldTab(Gtk.Box):
                     profile=profile,
                     on_stage=on_stage,
                     on_token=on_token,
+                    on_input=on_input,
                 )
             else:
                 res = self._win._ai_engine.run_broom(
@@ -1140,6 +1174,7 @@ class TestFieldTab(Gtk.Box):
                     wrapper_mode="broom",
                     on_stage=on_stage,
                     on_token=on_token,
+                    on_input=on_input,
                 )
             GLib.idle_add(self._on_whole_ai_finished, res, "whole", auto_apply)
 
@@ -1202,12 +1237,18 @@ class TestFieldTab(Gtk.Box):
             mode=self._config.get("ai_memory_lifecycle") or "cold_start",
             idle_timeout_sec=int(self._config.get("ai_idle_timeout_sec") or 300),
         )
+        self._win._ai_engine.configure_guardrail(
+            self._config.get("ai_resource_guardrail") or "smart"
+        )
         cp_profile = self._config.get("ai_custom_prompts_profile") or {}
 
         def _worker():
             def on_stage(stage: str) -> None:
                 if stage == "generating":
                     GLib.idle_add(self.set_status_transcribing, f"✨ Running '{title}'…")
+
+            def on_input(sys_p: str, usr_m: str) -> None:
+                GLib.idle_add(self._inspector_show_input, sys_p, usr_m)
 
             def on_token(delta: str) -> None:
                 GLib.idle_add(self._inspector_append_token, delta)
@@ -1220,6 +1261,7 @@ class TestFieldTab(Gtk.Box):
                 is_retry=is_retry,
                 on_stage=on_stage,
                 on_token=on_token,
+                on_input=on_input,
             )
             GLib.idle_add(self._on_whole_ai_finished, res, "custom_prompt", False)
 
@@ -1241,22 +1283,37 @@ class TestFieldTab(Gtk.Box):
         v = result.verdict
         if v == AIVerdict.ACCEPTED:
             self.set_status_ready()
+            if result.guardrail_notice and not auto_apply:
+                self._win.show_toast(result.guardrail_notice)
             if auto_apply:
                 self._push_undo_snapshot()
                 self._text_buffer.set_text(result.final_text)
                 self._win.show_toast(
-                    f"Auto-Groom applied ({result.similarity * 100:.0f}% match · {result.gen_time_sec:.1f}s)"
+                    result.guardrail_notice
+                    or f"Auto-Groom applied ({result.similarity * 100:.0f}% match · {result.gen_time_sec:.1f}s)"
                 )
             else:
                 self._show_whole_review_subview(result, mode=mode)
         elif v == AIVerdict.NO_CHANGES:
             self.set_status_ready()
-            self._win.show_toast("No changes needed.")
+            self._win.show_toast(result.guardrail_notice or "No changes needed.")
             if mode == "custom_prompt":
                 self.reset_to_voice_tab()
         elif v == AIVerdict.CANCELLED:
             self.set_status_ready()
             self._win.show_toast("AI pass stopped.")
+        elif v == AIVerdict.REJECTED_MEMORY:
+            self.set_status_error("Blocked by Resource Guardrail — see AI Inspector")
+            self._win.show_toast(
+                result.guardrail_notice
+                or "Rejected due to limited RAM — check AI Inspector for details."
+            )
+        elif v == AIVerdict.REJECTED_CONTEXT:
+            self.set_status_error("Blocked by Context Guardrail — see AI Inspector")
+            self._win.show_toast(
+                result.guardrail_notice
+                or "Rejected: payload exceeds context window — check AI Inspector."
+            )
         elif v == AIVerdict.LOOP_ABORTED:
             self.set_status_error("Loop aborted — original text kept")
             self._win.show_toast("Safeguard: Aborted repetition loop (LOOP_ABORTED).")
@@ -1685,7 +1742,6 @@ class TestFieldTab(Gtk.Box):
                     audio_path=audio_path,
                     model_name=model_id,
                     language=language if language != "auto" else None,
-                    word_timestamps=False,
                     punctuation=punctuation,
                     catchwords_mode=catchwords_mode,
                     catchwords=catchwords,
@@ -1736,64 +1792,30 @@ class TestFieldTab(Gtk.Box):
         return False
 
     def _on_batch_transcription_complete(self, result: TranscriptionResult) -> bool:
-        if not result.text.strip():
-            self._win._is_transcribing = False
-            self._set_record_button_state("idle")
+        self._win._is_transcribing = False
+        self._set_record_button_state("idle")
+
+        final_text = result.text.strip()
+        if not final_text:
             self.set_status_error("No speech detected")
             self._win.show_toast("No speech detected — try speaking closer to the mic.")
             return False
 
-        self._last_transcribed_text = result.text.strip()
-        words = self._last_transcribed_text.split()
-        self._stream_words = [{"text": w, "probability": 1.0} for w in words]
-
+        self._last_transcribed_text = final_text
         insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
         if self._text_buffer.get_char_count() > 0:
             if not self._config.get("paragraph_mode"):
                 self._text_buffer.insert(insert_iter, "\n\n")
 
-        speed = int(self._config.get("streaming_speed") or 30)
-        if speed <= 10:
-            insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-            suffix = " " if self._config.get("paragraph_mode") else ""
-            self._text_buffer.insert(insert_iter, self._last_transcribed_text + suffix)
-            self._text_view.scroll_to_iter(insert_iter, 0.0, False, 0.0, 0.0)
-            self._win._is_transcribing = False
-            self._set_record_button_state("idle")
-            self.set_status_ready()
-            self._win.save_transcription_history(self._last_transcribed_text, mode="Panel Mode")
-            self._maybe_auto_groom_test_field()
-            return False
-
-        self._stream_index = 0
-        self._stream_timeout_id = GLib.timeout_add(speed, self._stream_next_word)
-        return False
-
-    def _stream_next_word(self) -> bool:
-        if self._stream_index >= len(self._stream_words):
-            if self._config.get("paragraph_mode"):
-                insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-                self._text_buffer.insert(insert_iter, " ")
-            self._stream_timeout_id = None
-            self._win._is_transcribing = False
-            self._set_record_button_state("idle")
-            self.set_status_ready()
-            if self._last_transcribed_text:
-                self._win.save_transcription_history(
-                    self._last_transcribed_text, mode="Panel Mode"
-                )
-            self._maybe_auto_groom_test_field()
-            return False
-
-        word_text = self._stream_words[self._stream_index]["text"]
-        if self._stream_index > 0:
-            word_text = " " + word_text
-
         insert_iter = self._text_buffer.get_iter_at_mark(self._text_buffer.get_insert())
-        self._text_buffer.insert(insert_iter, word_text)
+        suffix = " " if self._config.get("paragraph_mode") else ""
+        self._text_buffer.insert(insert_iter, final_text + suffix)
         self._text_view.scroll_to_iter(insert_iter, 0.0, False, 0.0, 0.0)
-        self._stream_index += 1
-        return True
+
+        self.set_status_ready()
+        self._win.save_transcription_history(final_text, mode="Panel Mode")
+        self._maybe_auto_groom_test_field()
+        return False
 
     def _on_transcription_error(self, message: str) -> bool:
         self._win._is_transcribing = False

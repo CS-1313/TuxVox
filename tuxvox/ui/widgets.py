@@ -22,7 +22,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk, Pango
 
 from tuxvox.logger import get_full_log, get_redacted_log, logger
 
@@ -260,3 +260,129 @@ class AILogViewerWindow(Adw.Window):
         self._copy_btn.set_label("Copied!")
         GLib.timeout_add(1500, lambda: self._copy_btn.set_label("Copy AI Log") or False)
         logger.info("AI diagnostic log copied from viewer.")
+
+
+def make_uncropped_dropdown_list_factory(dropdown: Gtk.DropDown) -> Gtk.SignalListItemFactory:
+    """Create a popover list factory that renders every dropdown option completely uncropped."""
+    factory = Gtk.SignalListItemFactory()
+
+    def _on_setup(_factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        row_box.set_margin_start(4)
+        row_box.set_margin_end(4)
+        row_box.set_margin_top(2)
+        row_box.set_margin_bottom(2)
+
+        lbl = Gtk.Label(xalign=0.0)
+        lbl.set_ellipsize(Pango.EllipsizeMode.NONE)
+        lbl.set_wrap(False)
+        lbl.set_hexpand(True)
+
+        check = Gtk.Image.new_from_icon_name("object-select-symbolic")
+        check.set_opacity(0.0)
+
+        row_box.append(lbl)
+        row_box.append(check)
+        list_item.set_child(row_box)
+
+    def _on_bind(_factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+        item = list_item.get_item()
+        row_box = list_item.get_child()
+        if row_box is None:
+            return
+        lbl = row_box.get_first_child()
+        check = lbl.get_next_sibling() if lbl is not None else None
+        text = item.get_string() if isinstance(item, Gtk.StringObject) else ""
+        if isinstance(lbl, Gtk.Label):
+            lbl.set_text(text)
+        if isinstance(check, Gtk.Image):
+            is_selected = dropdown.get_selected_item() is item
+            check.set_opacity(1.0 if is_selected else 0.0)
+
+    factory.connect("setup", _on_setup)
+    factory.connect("bind", _on_bind)
+    return factory
+
+
+class ReadableComboRow(Adw.ActionRow):
+    """Drop-in ``Adw.ComboRow`` replacement with roomy closed width and uncropped popover.
+
+    Allows the left-hand title and subtitle to wrap vertically instead of squeezing
+    the dropdown, gives the ``Gtk.DropDown`` generous horizontal space, and uses a
+    non-ellipsizing ``list_factory`` so expanded options are never truncated.
+    """
+
+    selected = GObject.Property(type=int, default=0)
+
+    def __init__(
+        self,
+        title: str = "",
+        subtitle: str = "",
+        dropdown_width: int = 240,
+    ) -> None:
+        super().__init__(title=title, subtitle=subtitle)
+        self.set_subtitle_lines(0)
+
+        self._dropdown = Gtk.DropDown()
+        self._dropdown.set_valign(Gtk.Align.CENTER)
+        self._dropdown.set_size_request(dropdown_width, -1)
+
+        # Closed button factory: clean single-line label aligned start
+        btn_factory = Gtk.SignalListItemFactory()
+
+        def _setup_btn(_f: Gtk.SignalListItemFactory, li: Gtk.ListItem) -> None:
+            lbl = Gtk.Label(xalign=0.0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_hexpand(True)
+            li.set_child(lbl)
+
+        def _bind_btn(_f: Gtk.SignalListItemFactory, li: Gtk.ListItem) -> None:
+            item = li.get_item()
+            lbl = li.get_child()
+            if isinstance(lbl, Gtk.Label):
+                lbl.set_text(item.get_string() if isinstance(item, Gtk.StringObject) else "")
+
+        btn_factory.connect("setup", _setup_btn)
+        btn_factory.connect("bind", _bind_btn)
+        self._dropdown.set_factory(btn_factory)
+
+        # Expanded popover list factory: never ellipsizes or truncates items
+        self._dropdown.set_list_factory(make_uncropped_dropdown_list_factory(self._dropdown))
+        self._dropdown.connect("notify::selected", self._on_dropdown_selected)
+
+        self.add_suffix(self._dropdown)
+        self.set_activatable_widget(self._dropdown)
+
+    def _on_dropdown_selected(self, dropdown: Gtk.DropDown, _pspec) -> None:
+        idx = int(dropdown.get_selected())
+        item = dropdown.get_selected_item()
+        if isinstance(item, Gtk.StringObject):
+            dropdown.set_tooltip_text(item.get_string())
+        else:
+            dropdown.set_tooltip_text(None)
+        if self.get_property("selected") != idx:
+            self.set_property("selected", idx)
+        else:
+            self.notify("selected")
+
+    def set_model(self, model: Gtk.StringList) -> None:
+        self._dropdown.set_model(model)
+        item = self._dropdown.get_selected_item()
+        if isinstance(item, Gtk.StringObject):
+            self._dropdown.set_tooltip_text(item.get_string())
+
+    def get_model(self):
+        return self._dropdown.get_model()
+
+    def get_selected(self) -> int:
+        return int(self._dropdown.get_selected())
+
+    def set_selected(self, index: int) -> None:
+        self._dropdown.set_selected(index)
+        item = self._dropdown.get_selected_item()
+        if isinstance(item, Gtk.StringObject):
+            self._dropdown.set_tooltip_text(item.get_string())
+
+    @property
+    def dropdown(self) -> Gtk.DropDown:
+        return self._dropdown

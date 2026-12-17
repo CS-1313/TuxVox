@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import os
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import gi
@@ -29,7 +30,11 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 import numpy as np
 import sounddevice as sd
 
-from tuxvox.config import DEFAULT_BROOM_SYSTEM_PROMPT
+from tuxvox.config import DEFAULT_BROOM_SYSTEM_PROMPT, DEFAULT_CUSTOM_SYSTEM_PROMPT
+from tuxvox.inline.hotkey_manager import (
+    canonical_key_display,
+    format_hotkey_display,
+)
 from tuxvox.logger import logger
 from tuxvox.models import (
     get_ai_model_display_name,
@@ -38,7 +43,7 @@ from tuxvox.models import (
 )
 from tuxvox.paths import get_repo_root
 from tuxvox.recorder import Recorder
-from tuxvox.ui.widgets import AILogViewerWindow, SegmentedTabs
+from tuxvox.ui.widgets import AILogViewerWindow, ReadableComboRow, SegmentedTabs
 
 if TYPE_CHECKING:
     from tuxvox.app_window import AppWindow
@@ -84,13 +89,13 @@ LANGUAGES: list[tuple[str, str]] = [
 ]
 
 _DICTATION_MODES: list[tuple[str, str]] = [
-    ("live_streaming", "Live Streaming Preview (Default)"),
+    ("live_streaming", "Live Streaming Preview"),
     ("transcribe_on_stop", "Transcribe on Stop"),
 ]
 
 _LIFECYCLE_MODES: list[tuple[str, str]] = [
-    ("cold_start", "Cold Start / Dump (Default — Frees RAM immediately)"),
-    ("keep_warm", "Keep Warm with Idle Timeout"),
+    ("cold_start", "Cold Start / Dump"),
+    ("keep_warm", "Keep Warm (Idle Timeout)"),
 ]
 
 _IDLE_TIMEOUT_OPTIONS: list[tuple[int, str]] = [
@@ -105,13 +110,19 @@ _IDLE_TIMEOUT_OPTIONS: list[tuple[int, str]] = [
 _CONTEXT_WINDOW_OPTIONS: list[int] = [1024, 2048, 3072, 4096, 8192]
 
 _PROOFREADING_SCOPES: list[tuple[str, str]] = [
-    ("sentence", "Sentence-by-Sentence (Default)"),
+    ("sentence", "Sentence-by-Sentence"),
     ("whole", "Whole Input"),
 ]
 
 _SENTENCE_REVIEW_MODES: list[tuple[str, str]] = [
-    ("auto", "Auto (Default — bypasses NO_CHANGES)"),
-    ("granular", "Granular (pauses on every sentence)"),
+    ("auto", "Auto (Skip Unchanged)"),
+    ("granular", "Granular (Every Sentence)"),
+]
+
+_RESOURCE_GUARDRAIL_MODES: list[tuple[str, str]] = [
+    ("smart", "Smart / Dynamic"),
+    ("safe", "Safe / Reject"),
+    ("none", "No Guardrails"),
 ]
 
 
@@ -164,22 +175,34 @@ class SettingsTab(Gtk.Box):
     # ── Left 50%: Speech Settings ────────────────────────────────────
 
     def _build_speech_settings_page(self) -> Gtk.Widget:
-        page = Adw.PreferencesPage()
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_vexpand(True)
+        scroll.set_hexpand(True)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        clamp = Adw.Clamp(maximum_size=740)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+        clamp.set_margin_top(8)
+        clamp.set_margin_bottom(24)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
 
         # ── Dictation Behavior Group ──
         dict_group = Adw.PreferencesGroup(
             title="Dictation Behavior",
             description="Control how speech is captured and displayed inside Test Field.",
         )
-        page.add(dict_group)
+        page.append(dict_group)
 
         # Dictation Mode
-        self._dictation_mode_combo = Adw.ComboRow(
+        self._dictation_mode_combo = ReadableComboRow(
             title="Dictation Mode",
             subtitle=(
-                "Live Streaming Preview shows text as you speak and runs a final accuracy "
-                "pass on stop. Inline Mode always waits for the finalized utterance."
+                "Live Streaming Preview (default) shows text as you speak and runs a final "
+                "accuracy pass on stop. Inline Mode always waits for the finalized utterance."
             ),
+            dropdown_width=235,
         )
         self._dictation_mode_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _DICTATION_MODES])
@@ -238,11 +261,15 @@ class SettingsTab(Gtk.Box):
             title="Speech Memory Lifecycle",
             description="Balance instant dictation responsiveness against zero idle RAM usage.",
         )
-        page.add(mem_group)
+        page.append(mem_group)
 
-        self._lifecycle_combo = Adw.ComboRow(
+        self._lifecycle_combo = ReadableComboRow(
             title="Model Memory Policy",
-            subtitle="Cold Start unloads immediately after every run; Keep Warm caches until idle.",
+            subtitle=(
+                "Cold Start / Dump (default) unloads immediately after every run to free RAM; "
+                "Keep Warm caches until idle."
+            ),
+            dropdown_width=245,
         )
         self._lifecycle_combo.set_model(Gtk.StringList.new([lbl for _, lbl in _LIFECYCLE_MODES]))
         cur_lc = self._config.get("speech_memory_lifecycle") or "cold_start"
@@ -254,9 +281,10 @@ class SettingsTab(Gtk.Box):
         mem_group.add(self._lifecycle_combo)
 
         # Idle timeout selector (visible when Keep Warm)
-        self._idle_timeout_combo = Adw.ComboRow(
+        self._idle_timeout_combo = ReadableComboRow(
             title="Idle Unload Timeout",
             subtitle="Unload the speech model automatically after this period of inactivity.",
+            dropdown_width=175,
         )
         self._idle_timeout_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _IDLE_TIMEOUT_OPTIONS])
@@ -286,13 +314,14 @@ class SettingsTab(Gtk.Box):
             title="Microphone &amp; Language",
             description="Configure your audio input device and language capabilities.",
         )
-        page.add(input_group)
+        page.append(input_group)
 
         self._devices = Recorder.list_devices()
         device_names = ["Default System Microphone"] + [d["name"] for d in self._devices]
-        self._mic_combo = Adw.ComboRow(
+        self._mic_combo = ReadableComboRow(
             title="Input Microphone",
             subtitle="Saved by device name so your choice survives reboots.",
+            dropdown_width=260,
         )
         self._mic_combo.set_model(Gtk.StringList.new(device_names))
 
@@ -338,7 +367,7 @@ class SettingsTab(Gtk.Box):
         input_group.add(test_row)
 
         # Spoken Language (capability-gated per active engine)
-        self._lang_combo = Adw.ComboRow(title="Spoken Language")
+        self._lang_combo = ReadableComboRow(title="Spoken Language", dropdown_width=200)
         self._lang_combo.set_model(Gtk.StringList.new([name for _, name in LANGUAGES]))
         current_lang = self._config.get("language") or "auto"
         for i, (code, _) in enumerate(LANGUAGES):
@@ -353,7 +382,7 @@ class SettingsTab(Gtk.Box):
             title="Display &amp; Formatting",
             description="Customize punctuation, spacing, and text reveal behavior.",
         )
-        page.add(display_group)
+        page.append(display_group)
 
         self._punctuation_switch = Adw.SwitchRow(
             title="Include Punctuation",
@@ -374,47 +403,12 @@ class SettingsTab(Gtk.Box):
         self._paragraph_switch.connect("notify::active", self._on_paragraph_changed)
         display_group.add(self._paragraph_switch)
 
-        # Show Word Confidence (capability-gated)
-        self._confidence_switch = Adw.SwitchRow(title="Show Word Confidence")
-        self._confidence_switch.set_active(bool(self._config.get("show_confidence", False)))
-        self._confidence_switch.connect("notify::active", self._on_confidence_changed)
-        display_group.add(self._confidence_switch)
-
-        # Text Appearance Speed (applies to Transcribe-on-Stop)
-        speed_row = Adw.ActionRow(
-            title="Text Appearance Speed",
-            subtitle="Visual typewriter cadence used in Transcribe-on-Stop mode.",
-        )
-        speed_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        speed_box.set_valign(Gtk.Align.CENTER)
-        speed_box.set_size_request(200, -1)
-
-        instant_lbl = Gtk.Label(label="Instant")
-        instant_lbl.add_css_class("dim-label")
-        instant_lbl.add_css_class("caption")
-        speed_box.append(instant_lbl)
-
-        self._speed_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 80, 5)
-        self._speed_scale.set_hexpand(True)
-        self._speed_scale.set_draw_value(False)
-        self._speed_scale.set_value(int(self._config.get("streaming_speed") or 30))
-        self._speed_scale.connect("value-changed", self._on_speed_changed)
-        speed_box.append(self._speed_scale)
-
-        slow_lbl = Gtk.Label(label="Slow")
-        slow_lbl.add_css_class("dim-label")
-        slow_lbl.add_css_class("caption")
-        speed_box.append(slow_lbl)
-
-        speed_row.add_suffix(speed_box)
-        display_group.add(speed_row)
-
         # ── History Group ──
         history_group = Adw.PreferencesGroup(
             title="History",
             description="Optionally save daily transcription logs locally on disk.",
         )
-        page.add(history_group)
+        page.append(history_group)
 
         save_hist = bool(self._config.get("save_history"))
         self._history_switch = Adw.SwitchRow(
@@ -438,9 +432,11 @@ class SettingsTab(Gtk.Box):
         # ── Inline Mode Group ──
         self._build_inline_mode_group(page)
 
-        return page
+        clamp.set_child(page)
+        scroll.set_child(clamp)
+        return scroll
 
-    def _build_inline_mode_group(self, page: Adw.PreferencesPage) -> None:
+    def _build_inline_mode_group(self, page: Gtk.Box) -> None:
         inline_group = Adw.PreferencesGroup(
             title="Inline Mode",
             description=(
@@ -448,7 +444,7 @@ class SettingsTab(Gtk.Box):
                 "Always waits for the finalized utterance before typing."
             ),
         )
-        page.add(inline_group)
+        page.append(inline_group)
 
         inline_active = bool(self._config.get("inline_mode"))
         self._inline_toggle = Adw.SwitchRow(
@@ -462,7 +458,7 @@ class SettingsTab(Gtk.Box):
         current_hotkey = self._config.get("global_hotkey") or "ctrl+shift+l"
         self._hotkey_row = Adw.ActionRow(
             title="Record Shortcut",
-            subtitle=current_hotkey.replace("+", " + ").title(),
+            subtitle=format_hotkey_display(current_hotkey),
         )
         change_btn = Gtk.Button(label="Change", valign=Gtk.Align.CENTER)
         change_btn.connect("clicked", self._on_change_hotkey_clicked)
@@ -488,7 +484,7 @@ class SettingsTab(Gtk.Box):
         scroll.set_hexpand(True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
-        clamp = Adw.Clamp(maximum_size=680)
+        clamp = Adw.Clamp(maximum_size=740)
         clamp.set_margin_start(16)
         clamp.set_margin_end(16)
         clamp.set_margin_top(8)
@@ -523,17 +519,22 @@ class SettingsTab(Gtk.Box):
         )
 
         # Active AI Model selector (supports Pure-STT fallback when None)
-        self._ai_model_combo = Adw.ComboRow(
+        self._ai_model_combo = ReadableComboRow(
             title="Active AI Model",
             subtitle="Choose an installed GGUF model, or leave on None for Pure-STT fallback.",
+            dropdown_width=285,
         )
         self._ai_model_combo.connect("notify::selected", self._on_ai_model_combo_changed)
         shared_group.add(self._ai_model_combo)
 
         # AI Memory Lifecycle
-        self._ai_lifecycle_combo = Adw.ComboRow(
+        self._ai_lifecycle_combo = ReadableComboRow(
             title="AI Memory Lifecycle",
-            subtitle="Cold Start unloads immediately after every pass; Keep Warm caches until idle.",
+            subtitle=(
+                "Cold Start / Dump (default) unloads immediately after every pass; "
+                "Keep Warm caches until idle."
+            ),
+            dropdown_width=245,
         )
         self._ai_lifecycle_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _LIFECYCLE_MODES])
@@ -547,9 +548,10 @@ class SettingsTab(Gtk.Box):
         shared_group.add(self._ai_lifecycle_combo)
 
         # AI Idle Timeout (visible when Keep Warm)
-        self._ai_idle_timeout_combo = Adw.ComboRow(
+        self._ai_idle_timeout_combo = ReadableComboRow(
             title="AI Idle Unload Timeout",
             subtitle="Automatically eject the AI model after this period of inactivity.",
+            dropdown_width=175,
         )
         self._ai_idle_timeout_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _IDLE_TIMEOUT_OPTIONS])
@@ -562,6 +564,26 @@ class SettingsTab(Gtk.Box):
         self._ai_idle_timeout_combo.connect("notify::selected", self._on_ai_idle_timeout_changed)
         self._ai_idle_timeout_combo.set_visible(cur_ai_lc == "keep_warm")
         shared_group.add(self._ai_idle_timeout_combo)
+
+        # Resource & Context Guardrails (Smart / Dynamic | Safe / Reject | No Guardrails)
+        self._ai_guardrail_combo = ReadableComboRow(
+            title="Resource &amp; Context Guardrails",
+            subtitle=(
+                "Smart / Dynamic (default) auto-scales context up to 16,384 tokens or reroutes "
+                "to a smaller installed .gguf on low RAM. Safe / Reject strictly enforces limits."
+            ),
+            dropdown_width=215,
+        )
+        self._ai_guardrail_combo.set_model(
+            Gtk.StringList.new([lbl for _, lbl in _RESOURCE_GUARDRAIL_MODES])
+        )
+        cur_guard = self._config.get("ai_resource_guardrail") or "smart"
+        for i, (key, _) in enumerate(_RESOURCE_GUARDRAIL_MODES):
+            if key == cur_guard:
+                self._ai_guardrail_combo.set_selected(i)
+                break
+        self._ai_guardrail_combo.connect("notify::selected", self._on_ai_guardrail_changed)
+        shared_group.add(self._ai_guardrail_combo)
 
         # Resident AI Model status + safe abort-before-unload Eject button
         self._ai_mem_status_row = Adw.ActionRow(
@@ -660,12 +682,13 @@ class SettingsTab(Gtk.Box):
 
         # Proofreading Scope (Sentence-by-Sentence default | Whole Input)
         cur_scope = prof.get("proofreading_scope") or "sentence"
-        self._broom_scope_combo = Adw.ComboRow(
+        self._broom_scope_combo = ReadableComboRow(
             title="Proofreading Scope",
             subtitle=(
-                "Sentence-by-Sentence preserves exact newlines, merges short fragments "
+                "Sentence-by-Sentence (default) preserves exact newlines, merges short fragments "
                 "(&lt;7 words), and steps through changes while keeping the model warm."
             ),
+            dropdown_width=235,
         )
         self._broom_scope_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _PROOFREADING_SCOPES])
@@ -679,9 +702,13 @@ class SettingsTab(Gtk.Box):
 
         # Sentence Review Mode (Auto default | Granular)
         cur_rev_mode = prof.get("sentence_review_mode") or "auto"
-        self._broom_review_mode_combo = Adw.ComboRow(
+        self._broom_review_mode_combo = ReadableComboRow(
             title="Sentence Review Mode",
-            subtitle="Auto skips sentences needing no edits; Granular pauses on every sentence.",
+            subtitle=(
+                "Auto (default) skips sentences needing no edits; "
+                "Granular pauses on every sentence."
+            ),
+            dropdown_width=245,
         )
         self._broom_review_mode_combo.set_model(
             Gtk.StringList.new([lbl for _, lbl in _SENTENCE_REVIEW_MODES])
@@ -752,9 +779,10 @@ class SettingsTab(Gtk.Box):
         core_group.add(self._broom_thinking_switch)
 
         # Context Window
-        self._broom_ctx_combo = Adw.ComboRow(
+        self._broom_ctx_combo = ReadableComboRow(
             title="Context Window (Tokens)",
             subtitle="Larger contexts use more RAM; 3072+ recommended when Thinking Mode is ON.",
+            dropdown_width=155,
         )
         self._broom_ctx_combo.set_model(
             Gtk.StringList.new([str(c) for c in _CONTEXT_WINDOW_OPTIONS])
@@ -968,9 +996,10 @@ class SettingsTab(Gtk.Box):
         core_group.add(self._cp_thinking_switch)
 
         # Context Window (independent)
-        self._cp_ctx_combo = Adw.ComboRow(
+        self._cp_ctx_combo = ReadableComboRow(
             title="Context Window (Tokens)",
             subtitle="Independent context window for Custom Prompts.",
+            dropdown_width=155,
         )
         self._cp_ctx_combo.set_model(Gtk.StringList.new([str(c) for c in _CONTEXT_WINDOW_OPTIONS]))
         cur_ctx = int(prof.get("context_window", 2048))
@@ -993,6 +1022,42 @@ class SettingsTab(Gtk.Box):
         core_group.add(self._cp_timeout_spin)
 
         box.append(core_group)
+
+        # Custom Prompts System Prompt (editable Strip Commentary guardrail + Reset to Default)
+        self._cp_prompt_group = Adw.PreferencesGroup(
+            title="Custom Prompts System Prompt",
+            description=(
+                "Appended after your selected Custom Prompt when Strip Commentary is ON. "
+                "Tweak freely or reset to the default guardrail anytime."
+            ),
+        )
+        cp_reset_btn = Gtk.Button(label="Reset to Default")
+        cp_reset_btn.add_css_class("flat")
+        cp_reset_btn.connect("clicked", self._on_reset_cp_prompt)
+        self._cp_prompt_group.set_header_suffix(cp_reset_btn)
+
+        self._cp_prompt_buffer = Gtk.TextBuffer()
+        cur_cp_suffix = prof.get("system_prompt_suffix")
+        self._cp_prompt_buffer.set_text(
+            DEFAULT_CUSTOM_SYSTEM_PROMPT if cur_cp_suffix is None else str(cur_cp_suffix)
+        )
+        self._cp_prompt_buffer.connect("changed", self._on_cp_prompt_changed)
+
+        cp_prompt_view = Gtk.TextView(buffer=self._cp_prompt_buffer)
+        cp_prompt_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        cp_prompt_view.set_top_margin(8)
+        cp_prompt_view.set_bottom_margin(8)
+        cp_prompt_view.set_left_margin(10)
+        cp_prompt_view.set_right_margin(10)
+
+        cp_prompt_scroll = Gtk.ScrolledWindow()
+        cp_prompt_scroll.set_child(cp_prompt_view)
+        cp_prompt_scroll.set_min_content_height(115)
+        cp_prompt_scroll.set_max_content_height(180)
+        cp_prompt_scroll.add_css_class("card")
+        self._cp_prompt_group.add(cp_prompt_scroll)
+        self._cp_prompt_group.set_visible(bool(prof.get("strip_commentary", True)))
+        box.append(self._cp_prompt_group)
 
         # Collapsible Advanced Settings (independent, unchecked by default)
         adv_group = Adw.PreferencesGroup()
@@ -1090,18 +1155,6 @@ class SettingsTab(Gtk.Box):
             self._lang_combo.set_sensitive(False)
             self._lang_combo.set_subtitle(
                 f"Automatic language detection (~25 European languages) handled natively by {spec.name}."
-            )
-
-        # Confidence capability gating
-        if spec.supports_confidence:
-            self._confidence_switch.set_sensitive(True)
-            self._confidence_switch.set_subtitle(
-                "Dims words the model was less certain about so you can spot-check accuracy."
-            )
-        else:
-            self._confidence_switch.set_sensitive(False)
-            self._confidence_switch.set_subtitle(
-                f"Not supported by {spec.name} (ONNX backend does not emit per-word probabilities)."
             )
 
         # AI section visibility & Active AI Model combo sync
@@ -1228,12 +1281,6 @@ class SettingsTab(Gtk.Box):
     def _on_paragraph_changed(self, switch: Adw.SwitchRow, _pspec) -> None:
         self._config.set("paragraph_mode", switch.get_active())
 
-    def _on_confidence_changed(self, switch: Adw.SwitchRow, _pspec) -> None:
-        self._config.set("show_confidence", switch.get_active())
-
-    def _on_speed_changed(self, scale: Gtk.Scale) -> None:
-        self._config.set("streaming_speed", int(scale.get_value()))
-
     def _on_history_toggled(self, switch: Adw.SwitchRow, _pspec) -> None:
         active = switch.get_active()
         self._config.set("save_history", active)
@@ -1296,6 +1343,14 @@ class SettingsTab(Gtk.Box):
                 mode=self._config.get("ai_memory_lifecycle") or "cold_start",
                 idle_timeout_sec=sec,
             )
+
+    def _on_ai_guardrail_changed(self, combo: Adw.ComboRow, _pspec) -> None:
+        idx = combo.get_selected()
+        if 0 <= idx < len(_RESOURCE_GUARDRAIL_MODES):
+            key, _ = _RESOURCE_GUARDRAIL_MODES[idx]
+            self._config.set("ai_resource_guardrail", key)
+            self._win._ai_engine.configure_guardrail(key)
+            logger.info("AI resource guardrail mode set to: %s", key)
 
     def _on_ai_eject_clicked(self, _btn: Gtk.Button) -> None:
         self._ai_eject_btn.set_sensitive(False)
@@ -1400,7 +1455,19 @@ class SettingsTab(Gtk.Box):
     def _on_cp_strip_toggled(self, switch: Adw.SwitchRow, _pspec) -> None:
         active = switch.get_active()
         self._update_custom_prompts_profile("strip_commentary", active)
+        if hasattr(self, "_cp_prompt_group"):
+            self._cp_prompt_group.set_visible(active)
         self._win.refresh_all_views()
+
+    def _on_cp_prompt_changed(self, buf: Gtk.TextBuffer) -> None:
+        start = buf.get_start_iter()
+        end = buf.get_end_iter()
+        self._update_custom_prompts_profile("system_prompt_suffix", buf.get_text(start, end, True))
+
+    def _on_reset_cp_prompt(self, _btn: Gtk.Button) -> None:
+        self._cp_prompt_buffer.set_text(DEFAULT_CUSTOM_SYSTEM_PROMPT)
+        self._update_custom_prompts_profile("system_prompt_suffix", DEFAULT_CUSTOM_SYSTEM_PROMPT)
+        self._win.show_toast("Custom Prompts system prompt reset to default")
 
     def _on_cp_temp_changed(self, scale: Gtk.Scale) -> None:
         val = round(scale.get_value() * 20.0) / 20.0
@@ -1498,57 +1565,168 @@ class SettingsTab(Gtk.Box):
             modal=True,
             transient_for=self._win,
         )
-        dialog.set_default_size(400, 150)
+        dialog.set_default_size(450, 210)
         dialog.set_resizable(False)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(24)
-        box.set_margin_bottom(24)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(22)
+        box.set_margin_bottom(22)
         box.set_margin_start(24)
         box.set_margin_end(24)
 
         label = Gtk.Label(
-            label="Press the key combination you want to use for recording.\n(Listening for input…)"
+            label=(
+                "Press a key combination (e.g. Ctrl + Shift + L),\n"
+                "or double-tap / triple-tap any single key (e.g. Right Ctrl ×2 or ×3)."
+            ),
+            wrap=True,
         )
         label.set_justify(Gtk.Justification.CENTER)
 
-        warning_label = Gtk.Label(label="")
+        hint_label = Gtk.Label(
+            label=(
+                "Tip: On some laptops, keyboard firmware intercepts Fn before Linux sees it. "
+                "If Fn does not register, try Right Ctrl, Right Alt, or Right Shift ×2."
+            ),
+            wrap=True,
+        )
+        hint_label.set_justify(Gtk.Justification.CENTER)
+        hint_label.add_css_class("dim-label")
+        hint_label.add_css_class("caption")
+
+        status_label = Gtk.Label(label="Listening for input…", wrap=True)
+        status_label.set_justify(Gtk.Justification.CENTER)
+        status_label.add_css_class("heading")
+
+        warning_label = Gtk.Label(label="", wrap=True)
         warning_label.set_justify(Gtk.Justification.CENTER)
         warning_label.add_css_class("error")
 
         cancel_btn = Gtk.Button(label="Cancel")
+        cancel_btn.set_halign(Gtk.Align.CENTER)
         cancel_btn.connect("clicked", lambda *_: dialog.close())
 
         box.append(label)
+        box.append(hint_label)
+        box.append(status_label)
         box.append(warning_label)
         box.append(cancel_btn)
         dialog.set_child(box)
 
         self._capture_dialog = dialog
+        self._capture_status_label = status_label
         self._warning_label = warning_label
+        self._capture_tap_key: str = ""
+        self._capture_tap_count: int = 0
+        self._capture_last_tap_ts: float = 0.0
+        self._capture_pressed_key: str = ""
+        self._capture_pressed_ts: float = 0.0
+        self._capture_tap_interrupted: bool = False
+        self._capture_commit_timer: int | None = None
 
         key_ctrl = Gtk.EventControllerKey()
         key_ctrl.connect("key-pressed", self._on_hotkey_capture_press)
+        key_ctrl.connect("key-released", self._on_hotkey_capture_release)
         dialog.add_controller(key_ctrl)
 
         def on_close(*_args):
+            self._cancel_hotkey_commit_timer()
             self._capture_dialog = None
+            self._capture_status_label = None
             self._warning_label = None
 
         dialog.connect("close-request", on_close)
         dialog.present()
 
+    def _cancel_hotkey_commit_timer(self) -> None:
+        timer_id = getattr(self, "_capture_commit_timer", None)
+        if timer_id is not None:
+            GLib.source_remove(timer_id)
+            self._capture_commit_timer = None
+
+    @staticmethod
+    def _gdk_key_to_canonical(keyval: int, keycode: int) -> str | None:
+        """Map a GDK keyval/hardware keycode to a TuxVox canonical hotkey token."""
+        # Linux evdev KEY_FN (464) maps to XKB/Wayland hardware keycode 472 (464 + 8)
+        if keycode == 472:
+            return "fn"
+        raw = Gdk.keyval_name(keyval)
+        if not raw:
+            return None
+        low = raw.lower()
+        side_map = {
+            "control_l": "ctrl_l",
+            "control_r": "ctrl_r",
+            "alt_l": "alt_l",
+            "alt_r": "alt_r",
+            "iso_level3_shift": "alt_r",
+            "shift_l": "shift_l",
+            "shift_r": "shift_r",
+            "super_l": "super_l",
+            "super_r": "super_r",
+            "meta_l": "super_l",
+            "meta_r": "super_r",
+            "caps_lock": "caps_lock",
+            "scroll_lock": "scroll_lock",
+            "return": "enter",
+            "kp_enter": "enter",
+            "escape": "escape",
+            "backspace": "backspace",
+            "delete": "delete",
+            "insert": "insert",
+            "pause": "pause",
+            "menu": "menu",
+            "space": "space",
+            "tab": "tab",
+            "iso_left_tab": "tab",
+            "fn": "fn",
+            "xf86fn": "fn",
+            "xf86wakeup": "fn",
+        }
+        if low in side_map:
+            return side_map[low]
+        if low.startswith("f") and low[1:].isdigit() and 1 <= int(low[1:]) <= 12:
+            return low
+        if len(low) == 1 and low.isalnum():
+            return low
+        return None
+
+    def _commit_captured_hotkey(self, hotkey_str: str) -> None:
+        self._cancel_hotkey_commit_timer()
+        self._config.set("global_hotkey", hotkey_str)
+        self._hotkey_row.set_subtitle(format_hotkey_display(hotkey_str))
+        logger.info("Global hotkey changed to: %s", hotkey_str)
+
+        if self._win._inline_manager:
+            self._win._inline_manager.hotkey_mgr.change_hotkey(hotkey_str)
+
+        if self._capture_dialog:
+            self._capture_dialog.close()
+            self._capture_dialog = None
+
     def _on_hotkey_capture_press(
         self,
         _controller: Gtk.EventControllerKey,
         keyval: int,
-        _keycode: int,
+        keycode: int,
         state: Gdk.ModifierType,
     ) -> bool:
-        key_name = Gdk.keyval_name(keyval)
-        if key_name is None:
+        canon = self._gdk_key_to_canonical(keyval, keycode)
+        if canon is None:
             return False
 
+        modifier_keys = {
+            "ctrl_l",
+            "ctrl_r",
+            "alt_l",
+            "alt_r",
+            "shift_l",
+            "shift_r",
+            "super_l",
+            "super_r",
+        }
+
+        # Check active modifier mask for standard simultaneous combinations
         parts: list[str] = []
         if state & Gdk.ModifierType.SUPER_MASK:
             parts.append("super")
@@ -1559,55 +1737,109 @@ class SettingsTab(Gtk.Box):
         if state & Gdk.ModifierType.SHIFT_MASK:
             parts.append("shift")
 
-        if key_name.lower() in (
-            "super_l",
-            "super_r",
-            "control_l",
-            "control_r",
-            "alt_l",
-            "alt_r",
-            "shift_l",
-            "shift_r",
-            "meta_l",
-            "meta_r",
-            "iso_level3_shift",
-        ):
-            return False
+        # Simultaneous modifier + non-modifier combo (e.g. Ctrl+Shift+L)
+        if canon not in modifier_keys and parts:
+            self._cancel_hotkey_commit_timer()
+            self._capture_tap_interrupted = True
+            self._capture_tap_count = 0
+            parts.append(canon)
+            hotkey_str = "+".join(parts)
 
-        if not parts:
-            return False
+            known_conflicts = {
+                "super+l",
+                "ctrl+c",
+                "ctrl+v",
+                "ctrl+x",
+                "ctrl+z",
+                "alt+f4",
+                "super+tab",
+                "ctrl+alt+delete",
+            }
+            if hotkey_str in known_conflicts:
+                if self._warning_label:
+                    self._warning_label.set_label(
+                        f"⚠️ '{format_hotkey_display(hotkey_str)}' is commonly used by the system. Choose another."
+                    )
+                return True
 
-        parts.append(key_name.lower())
-        hotkey_str = "+".join(parts)
-
-        known_conflicts = {
-            "super+l",
-            "ctrl+c",
-            "ctrl+v",
-            "ctrl+x",
-            "ctrl+z",
-            "alt+f4",
-            "super+tab",
-            "ctrl+alt+delete",
-        }
-        if hotkey_str in known_conflicts:
-            if self._warning_label:
-                self._warning_label.set_label(
-                    f"⚠️ '{hotkey_str}' is commonly used by the system. Choose another."
-                )
+            self._commit_captured_hotkey(hotkey_str)
             return True
 
-        self._config.set("global_hotkey", hotkey_str)
-        self._hotkey_row.set_subtitle(hotkey_str.replace("+", " + ").title())
-        logger.info("Global hotkey changed to: %s", hotkey_str)
+        # Single key pressed — track for clean double-tap / triple-tap
+        if canon == "escape" and self._capture_tap_count == 0:
+            if self._capture_dialog:
+                self._capture_dialog.close()
+            return True
 
-        if self._win._inline_manager:
-            self._win._inline_manager.hotkey_mgr.change_hotkey(hotkey_str)
+        # Ignore auto-repeat while the same key is still held down
+        if self._capture_pressed_key == canon:
+            return True
 
-        if self._capture_dialog:
-            self._capture_dialog.close()
-            self._capture_dialog = None
+        # If a different key is pressed while another is already held, mark interrupted
+        if self._capture_pressed_key and self._capture_pressed_key != canon:
+            self._capture_tap_interrupted = True
+            self._capture_tap_count = 0
+            self._cancel_hotkey_commit_timer()
+
+        self._capture_pressed_key = canon
+        self._capture_pressed_ts = time.monotonic()
+        self._capture_tap_interrupted = False
         return True
+
+    def _on_hotkey_capture_release(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        keycode: int,
+        _state: Gdk.ModifierType,
+    ) -> None:
+        canon = self._gdk_key_to_canonical(keyval, keycode)
+        if canon is None or canon != self._capture_pressed_key:
+            return
+
+        now = time.monotonic()
+        hold_sec = now - self._capture_pressed_ts
+        self._capture_pressed_key = ""
+
+        if self._capture_tap_interrupted or hold_sec > 0.45:
+            self._capture_tap_interrupted = False
+            self._capture_tap_count = 0
+            self._capture_tap_key = ""
+            return
+
+        # Continue tap streak if same key tapped within 0.55s
+        if self._capture_tap_key == canon and (now - self._capture_last_tap_ts) <= 0.55:
+            self._capture_tap_count += 1
+        else:
+            self._capture_tap_key = canon
+            self._capture_tap_count = 1
+        self._capture_last_tap_ts = now
+
+        if self._warning_label:
+            self._warning_label.set_label("")
+
+        disp = canonical_key_display(canon)
+        if self._capture_tap_count == 1:
+            self._cancel_hotkey_commit_timer()
+            if self._capture_status_label:
+                self._capture_status_label.set_label(f"{disp} (×1) — tap again for ×2 or ×3…")
+        elif self._capture_tap_count == 2:
+            self._cancel_hotkey_commit_timer()
+            if self._capture_status_label:
+                self._capture_status_label.set_label(
+                    f"{disp} (×2) — tap once more for ×3, or wait to save…"
+                )
+            target_str = f"{canon}*2"
+
+            def _commit_double() -> bool:
+                self._capture_commit_timer = None
+                if self._capture_dialog is not None:
+                    self._commit_captured_hotkey(target_str)
+                return False
+
+            self._capture_commit_timer = GLib.timeout_add(550, _commit_double)
+        elif self._capture_tap_count >= 3:
+            self._commit_captured_hotkey(f"{canon}*3")
 
     # ── Microphone Testing & Auto-Configure ──────────────────────────
 
