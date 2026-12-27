@@ -19,21 +19,11 @@ TuxVox lets you dictate into a built-in notepad or directly into **any** focused
 
 ## ✨ Features
 
-- **Unified CPU-Only ONNX Speech Engines (`sherpa-onnx`)** — choose from 8 curated **NVIDIA Parakeet** and **OpenAI Whisper** ONNX models with no PyTorch or `ffmpeg` dependencies
-- **Live Streaming Preview & Transcribe on Stop** — watch speech appear live as you talk (true streaming with Parakeet Unified 0.6B, rolling preview with offline models) followed by a full-utterance accuracy pass, plus optional **Auto-Stop on Silence**
-- **Inline Mode & Global Hotkey (Wayland + X11)** — press a customizable combo (`Ctrl+Shift+L` default) or double-tap / triple-tap a single key (`Right Ctrl ×2`, `Left Shift ×3`, or `Fn ×2` where hardware exposes `Fn`) from anywhere to dictate directly into your active window via `evdev` + `/dev/uinput` with audio chimes
-- **Unified 5-Tab GTK4 / libadwaita Workspace** — clean responsive UI with native light/dark theme support: **Test Field**, **Custom**, **Engines**, **Settings**, and **Setup**
-- **Opt-In Experimental Local AI Cleaning (Embedded `llama.cpp`)** — disabled by default for lightweight Pure-STT mode; when enabled, unlocks:
-  - **🧹 Broom Proofreading** in **Sentence-by-Sentence Stepper** (`Sentence X of Y` with `Cancel | Skip | Retry | Accept`) or **Whole Input** mode
-  - **✨ Custom Prompts** via a scrollable dropdown in `Test Field` with full CRUD management, independent tuning profile, and an editable **Custom Prompts System Prompt** (`Strip Commentary` + `Reset to Default`)
-  - **Broom Clipboard** and hands-free **Auto-Groom** (for Test Field and Inline Mode)
-  - **10 Curated Q4_K_M GGUF Models + Local `.gguf` Import** (Non-Thinking models recommended at the top, Thinking / Reasoning models separated below)
-  - **Pre-Flight Resource & Context Guardrails** (`Smart / Dynamic`, `Safe / Reject`, or `No Guardrails`) that check live Linux available RAM, auto-scale context up to 16,384 tokens, or reroute to a smaller installed/imported `.gguf` on low RAM
-  - **Session Log** collapsible auto-scrolling diagnostic terminal on the home screen (last 40 in-memory STT, Inline Mode, and AI runs) showing `--- GUARDRAIL ---`, `--- INPUT ---` (exact system + user prompt), `--- RAW OUTPUT ---`, and `--- FINAL OUTPUT ---`, plus true mid-generation **`⏹ Stop AI`** and anti-hallucination safeguards
-- **Voice Macros (Catchwords)** — replace spoken phrases with custom punctuation or text snippets (e.g., `"exclamation point"` → `"!"`, `"my email"` → `"you@example.com"`), with contraction- and hyphen-safe punctuation stripping
-- **Configurable Memory Lifecycle** — **Cold Start / Dump** (default — frees RAM immediately after use) or **Keep Warm** with a configurable idle timeout and manual unload/eject controls for both Speech and AI engines
-- **Hardware-Aware Model Recommendations & Readiness Checklist** — detects your RAM and CPU threads to recommend a well-matched speech engine, and checks microphone, `/dev/uinput`, speech model, and AI runtime readiness in-app
-- **XDG-Compliant Storage & Clean Uninstaller** — stores settings in `~/.config/tuxvox/`, models in `~/.local/share/tuxvox/models/`, and includes `uninstall.sh` for clean removal
+- **Fast CPU-Only Speech Engines** — 8 curated **NVIDIA Parakeet** and **OpenAI Whisper** ONNX models via `sherpa-onnx` (no GPU, PyTorch, or `ffmpeg` required)
+- **Inline Mode (Wayland + X11)** — press a global shortcut (combo or double/triple-tap) to dictate directly into **any** active Linux window
+- **Live Streaming Preview & Auto-Stop** — watch words appear as you speak, followed by a final accuracy pass and optional **Auto-Stop on Silence**
+- **Opt-In Local AI Cleaning (`llama.cpp`)** — off by default for lightweight Pure-STT speed; enable anytime for **🧹 Broom** proofreading, **✨ Custom Prompts**, **Broom Clipboard**, and **Auto-Groom**
+- **Voice Macros & Zero-Idle-RAM Design** — spoken **Catchwords** for custom punctuation/snippets, plus **Cold Start / Dump** by default so memory is freed right after use
 
 ---
 
@@ -74,13 +64,13 @@ cd ~/TuxVox
 
 ## 🧭 Workspace Overview (5 Tabs)
 
-| Tab | What's Inside |
+| Tab | What It's For |
 |-----|---------------|
-| **Test Field** | Default landing notepad with `Start Recording`, `Undo`, `🧹 Broom`, `Copy`, `Paste / Broom Clipboard`, `Clear`, a `Voice \| Custom Prompts` control bar (with scrollable Custom Prompts dropdown when Local AI is enabled), inline Review / `Sentence X of Y` Stepper, collapsible **Session Log** terminal (STT, Inline Mode, and AI runs), and live status bar (`🔒 100% Offline & Private`). |
-| **Custom** | **50/50 split:** **Catchwords** (toggle + search + add/edit/delete voice macros) and **Custom Prompts** (search + add/edit/delete up to 24-character titled AI prompt templates, plus `Emojify` starter prompt). |
-| **Engines** | **50/50 split:** **Speech Engines** (hardware recommendation + download/select/delete for all 8 Parakeet & Whisper ONNX models) and **AI Engines** (gated cleanly while Local AI is off; Non-Thinking recommended models at top, Thinking models below, plus local `.gguf` import). |
-| **Settings** | **50/50 split:** **Speech Settings** (Dictation Mode, Auto-Stop on Silence, Speech Memory Lifecycle, Microphone & live level meter + Auto-Configure wizard, Language capability gating, Punctuation, Paragraph Mode, Inline Mode with combo + double/triple-tap shortcuts, History) and **AI Settings** (Experimental Local AI master toggle, Active AI Model, AI Memory Lifecycle, Resource & Context Guardrails, Diagnostic Logs, and independent **Broom** vs **Custom Prompts** tuning profiles). |
-| **Setup** | Live **System Readiness Checklist** (Microphone, `/dev/uinput`, Speech Engine, Local AI), in-app scrollable **View Diagnostic Log** viewer (Full / Redacted toggle) + **Copy Redacted / Full Log**, Update command, Bug Report link, and Uninstall guide. |
+| **Test Field** | Your main dictation notepad—record speech, run **🧹 Broom** or **✨ Custom Prompts**, use **Broom Clipboard**, and expand the optional in-memory **Session Log**. |
+| **Custom** | Manage your spoken **Catchwords** (voice macros) and reusable **Custom Prompts** library. |
+| **Engines** | Download, switch, or delete **Speech Engines** (Parakeet & Whisper) and optional **AI Engines** (curated `.gguf` models or local imports). |
+| **Settings** | Configure microphone, dictation mode, Inline Mode shortcut, memory lifecycle, and optional Local AI tuning. |
+| **Setup** | Verify system readiness (mic, `/dev/uinput`, engines), view or copy privacy-redacted logs, update, or uninstall. |
 
 ---
 
@@ -137,21 +127,10 @@ To enable it:
 
 ### What Local AI Unlocks
 
-- **🧹 Broom Proofreading:**
-  - **Sentence-by-Sentence Stepper (Default):** Splits text cleanly (preserving paragraph breaks as hard boundaries and merging tiny fragments under 7 words) and steps through proposals as `Sentence X of Y` (`Cancel | Skip | Retry | Accept`). **Auto** mode automatically skips unchanged sentences; **Granular** mode pauses on every sentence.
-  - **Whole Input Mode:** Proofreads the entire notepad in one pass with side-by-side Original vs. Proposed review.
-- **✨ Custom Prompts:**
-  - Create, edit, and delete reusable prompt templates in **Custom → Custom Prompts** (includes a starter **Emojify** prompt).
-  - Switch the **Test Field** control bar to **✨ Custom Prompts**, pick any prompt from the scrollable dropdown, and click **✨ Run Prompt** (click **⏹ Stop AI** anytime to abort mid-generation).
-  - Includes an independent **Custom Prompts AI Profile** (`Settings → AI Settings`) with **Strip Commentary** enabled by default, an editable **Custom Prompts System Prompt** (+ `Reset to Default`), and similarity filtering disabled so creative rewrites aren't rejected.
-- **Pre-Flight Resource & Context Guardrails:**
-  - Choose **Smart / Dynamic** *(Default — auto-scales context up to 16,384 tokens and reroutes to a smaller installed/imported `.gguf` when RAM is tight)*, **Safe / Reject** *(strictly enforces configured context & RAM limits)*, or **No Guardrails** *(runs without pre-flight checks)*.
-- **Broom Clipboard & Auto-Groom:**
-  - **Broom Clipboard** pastes clipboard text into `Test Field` and immediately launches Broom.
-  - **Auto-Groom** (opt-in) automatically proofreads each finished dictation in `Test Field` and **Inline Mode**, safely falling back to raw speech-to-text if any safeguard rejects or aborts the output.
-- **Session Log & Anti-Hallucination Safeguards:**
-  - A collapsible dark monospace **Session Log** (and **View / Copy AI Log**) shows live Panel & Inline STT runs alongside `--- GUARDRAIL ---` (live RAM snapshot & adjustments), `--- INPUT ---` (exact `[SYSTEM]` + `[USER]` messages injected into `llama.cpp`), live streaming `--- RAW OUTPUT ---`, and `--- FINAL OUTPUT ---`.
-  - Every AI pass enforces fenced input wrapping, `<think>` / orphan `</think>` stripping, echo/intro-label cleanup, a 4× consecutive multi-word repetition-loop abort (`LOOP_ABORTED`), similarity drift filtering for Broom, and a generation-only timeout that never cuts off model loading.
+- **🧹 Broom Proofreading:** Fix typos, grammar, and stray punctuation sentence by sentence (reviewing each proposed edit before applying) or across the whole note in one pass.
+- **✨ Custom Prompts:** Save reusable rewrite prompts in **Custom → Custom Prompts** (starts with **Emojify**) and run them right from **Test Field**—with clean output free of chatty AI filler, and **`⏹ Stop AI`** to cancel anytime.
+- **Broom Clipboard & Auto-Groom:** Paste and proofread clipboard text in one click with **Broom Clipboard**, or enable hands-free **Auto-Groom** to clean up finished dictations automatically in both **Test Field** and **Inline Mode**.
+- **Smart Guardrails & Session Log:** Built-in RAM, repetition, and drift safeguards automatically adapt to your system and protect your original text—never overwriting it on an error—while an optional in-memory **Session Log** lets you inspect every dictation and AI run.
 
 ---
 
