@@ -164,7 +164,7 @@ class TestAIEngine:
         with mock.patch.object(engine, "_build_llama", return_value=fake_llama) as build_mock:
             engine.run_broom(
                 text="fixed txt",
-                model_id="qwen3-1.7b",
+                model_id="lfm2.5-1.2b-thinking",
                 profile={"thinking_mode": True, "context_window": 2048},
             )
 
@@ -190,7 +190,7 @@ class TestInlineAutoGroomHook:
         mgr._config = cfg
         mgr._app_window = fake_win
 
-        # Accepted case -> returns cleaned text
+        # Accepted case -> returns cleaned text & logs into Session Log
         fake_engine.run_broom_auto.return_value = AIEngineResult(
             verdict=AIVerdict.ACCEPTED,
             final_text="Hello, world!",
@@ -199,8 +199,10 @@ class TestInlineAutoGroomHook:
             similarity=0.95,
         )
         assert mgr._post_process_for_inline("hello world") == "Hello, world!"
+        assert fake_win.log_session_ai_result.call_count == 1
+        assert fake_win.log_session_ai_result.call_args.kwargs.get("source") == "Inline Auto-Groom"
 
-        # Rejected / aborted case -> preserves original text safely
+        # Rejected / aborted case -> preserves original text safely & still logs into Session Log
         fake_engine.run_broom_auto.return_value = AIEngineResult(
             verdict=AIVerdict.REJECTED_SIMILARITY,
             final_text="Completely unrelated reply",
@@ -209,12 +211,15 @@ class TestInlineAutoGroomHook:
             similarity=0.12,
         )
         assert mgr._post_process_for_inline("hello world") == "hello world"
+        assert fake_win.log_session_ai_result.call_count == 2
 
         # Disabled AI gate -> passes straight through without calling engine
         fake_engine.run_broom_auto.reset_mock()
+        fake_win.log_session_ai_result.reset_mock()
         cfg._data["ai_cleaning_enabled"] = False
         assert mgr._post_process_for_inline("hello world") == "hello world"
         fake_engine.run_broom_auto.assert_not_called()
+        fake_win.log_session_ai_result.assert_not_called()
 
 
 class TestPhase3CustomPromptsAndWarmStepper:
@@ -350,7 +355,7 @@ class TestPhase3CustomPromptsAndWarmStepper:
         with mock.patch.object(engine, "_build_llama", return_value=fake_llama):
             res = engine.run_broom(
                 text="fixd text",
-                model_id="qwen3-0.6b",
+                model_id="qwen3.5-0.8b",
                 profile={"system_prompt": "Proofread strictly.", "thinking_mode": False},
                 on_input=lambda s, u: seen_inputs.append((s, u)),
             )
@@ -533,3 +538,112 @@ class TestResourceAndContextGuardrails:
         assert build_mock.call_count == 1
         assert res_none.verdict == AIVerdict.ACCEPTED
         assert res_none.guardrail_report == ""
+
+
+class TestThinkingModeControl:
+    """Verify Thinking Mode OFF/ON produces proper Jinja enable_thinking + closed <think> prefills."""
+
+    def _make_template_llama(self, template: str):
+        captured: dict[str, object] = {}
+
+        class _FakeTemplateLlama:
+            metadata = {"tokenizer.chat_template": template}
+
+            def token_bos(self):
+                return 1
+
+            def token_eos(self):
+                return 2
+
+            def detokenize(self, toks, special=False):
+                if not special:
+                    return b""
+                return b"<|startoftext|>" if toks == [1] else b"<|im_end|>"
+
+            def tokenize(self, data: bytes, add_bos: bool = True, special: bool = False):
+                captured["prompt"] = data.decode("utf-8")
+                captured["add_bos"] = add_bos
+                captured["special"] = special
+                return [1, 2, 3]
+
+            def create_completion(self, **kwargs):
+                captured["completion_kwargs"] = kwargs
+                return iter([{"choices": [{"text": "I went to the store."}]}])
+
+        return _FakeTemplateLlama(), captured
+
+    def test_thinking_off_closes_forced_think_templates_and_sets_enable_thinking_false(self):
+        # Always verify pure-Python prefill helper (zero optional dependencies)
+        assert AIEngine._apply_no_think_prefill("...<think>\n", False).endswith(
+            "<think>\n\n</think>\n\n"
+        )
+        assert AIEngine._apply_no_think_prefill("...<think>", False).endswith(
+            "<think>\n\n</think>\n\n"
+        )
+        assert AIEngine._apply_no_think_prefill("...assistant\n", False).endswith(
+            "<think>\n\n</think>\n\n"
+        )
+        assert AIEngine._apply_no_think_prefill("...<think>\n", True).endswith("<think>\n")
+
+        # 1. Qwen3.5-4B style (checks enable_thinking)
+        qwen_tmpl = (
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n"
+            "{% if enable_thinking is defined and enable_thinking is false %}"
+            "<think>\n\n</think>\n\n{% else %}<think>\n{% endif %}{% endif %}"
+        )
+        llm_q, cap_q = self._make_template_llama(qwen_tmpl)
+        tokens, stop = AIEngine._try_build_thinking_controlled_prompt(
+            llm_q, [{"role": "user", "content": "hi"}], "qwen3.5-4b", thinking_mode=False
+        )
+        assert tokens == [1, 2, 3]
+        assert cap_q["special"] is True
+        assert cap_q["prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        assert "<|im_end|>" in stop
+
+        # Thinking ON passes enable_thinking=True -> leaves <think>\n open
+        AIEngine._try_build_thinking_controlled_prompt(
+            llm_q, [{"role": "user", "content": "hi"}], "qwen3.5-4b", thinking_mode=True
+        )
+        assert cap_q["prompt"].endswith("<|im_start|>assistant\n<think>\n")
+
+        # 2. LFM2.5-2.6B / DeepSeek-R1 style (unconditionally injects <think>)
+        lfm_tmpl = (
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n<think>{% endif %}"
+        )
+        llm_l, cap_l = self._make_template_llama(lfm_tmpl)
+        AIEngine._try_build_thinking_controlled_prompt(
+            llm_l, [{"role": "user", "content": "hi"}], "lfm2.5-2.6b", thinking_mode=False
+        )
+        assert cap_l["prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+        # 3. LFM2.5-1.2B-Thinking style (no <think> in gen prompt, but supports_thinking=True)
+        lfm12_tmpl = (
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+        )
+        llm_12, cap_12 = self._make_template_llama(lfm12_tmpl)
+        AIEngine._try_build_thinking_controlled_prompt(
+            llm_12,
+            [{"role": "user", "content": "hi"}],
+            "lfm2.5-1.2b-thinking",
+            thinking_mode=False,
+        )
+        assert cap_12["prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+        # 4. Non-thinking model with no <think> in template returns None (uses standard chat API)
+        plain_tmpl = (
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+        )
+        llm_p, _ = self._make_template_llama(plain_tmpl)
+        assert (
+            AIEngine._try_build_thinking_controlled_prompt(
+                llm_p,
+                [{"role": "user", "content": "hi"}],
+                "ibm-granite-4.0-nano-350m",
+                thinking_mode=False,
+            )
+            is None
+        )

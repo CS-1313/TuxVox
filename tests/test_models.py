@@ -154,7 +154,12 @@ def test_evaluate_ram_suitability():
 
 
 def test_ai_catalog_urls_and_local_gguf_import():
-    assert len(AI_MODELS) == 11
+    assert len(AI_MODELS) == 10
+    assert "qwen3-0.6b" not in AI_MODELS
+    assert "qwen3-1.7b" not in AI_MODELS
+    assert "qwen3.5-0.8b" in AI_MODELS
+    assert "qwen3.5-2b" in AI_MODELS
+    assert "qwen3.5-4b" in AI_MODELS
     for spec in AI_MODELS.values():
         assert spec.gguf_url.startswith("https://huggingface.co/")
         assert spec.gguf_filename.endswith(".gguf")

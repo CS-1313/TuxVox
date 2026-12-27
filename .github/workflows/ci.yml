@@ -43,7 +43,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install pytest sherpa-onnx psutil numpy sounddevice soundfile evdev
+          pip install pytest sherpa-onnx psutil numpy sounddevice soundfile evdev jinja2
 
       - name: Run tests
         run: python -m pytest tests/ -v --tb=short

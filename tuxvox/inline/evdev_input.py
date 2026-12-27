@@ -28,6 +28,7 @@ legacy ``pynput``/``xdotool`` paths.
 
 from __future__ import annotations
 
+import errno
 import os
 import threading
 import time
@@ -183,6 +184,7 @@ class EvdevHotkeyListener:
         self._stop_event = threading.Event()
         self._devices: list["InputDevice"] = []
         self._hotkey_ecodes: list[set[int]] = []
+        self._all_target_codes: set[int] = set()
         self._tap_count: int = 1
         self._callback: Callable[[], None] | None = None
         self._fired = False
@@ -253,20 +255,8 @@ class EvdevHotkeyListener:
         for cs in ecode_sets:
             all_target_codes |= cs
 
-        devices: list["InputDevice"] = []
         try:
-            for path in evdev.list_devices():
-                try:
-                    dev = InputDevice(path)
-                except Exception:
-                    continue
-                caps = dev.capabilities()
-                key_caps = caps.get(ecodes.EV_KEY, []) if ecodes.EV_KEY in caps else []
-                # Include regular keyboards (KEY_A) AND auxiliary devices exposing target keys (e.g. KEY_FN)
-                if ecodes.KEY_A in key_caps or any(c in key_caps for c in all_target_codes):
-                    devices.append(dev)
-                else:
-                    dev.close()
+            devices = self._discover_devices(all_target_codes)
         except Exception as exc:
             return False, f"evdev: failed to enumerate devices: {exc}"
 
@@ -275,6 +265,7 @@ class EvdevHotkeyListener:
 
         self._devices = devices
         self._hotkey_ecodes = ecode_sets
+        self._all_target_codes = all_target_codes
         self._tap_count = max(1, int(tap_count))
         self._callback = callback
         self._fired = False
@@ -319,24 +310,130 @@ class EvdevHotkeyListener:
     def _is_combo_pressed(self, pressed: set[int]) -> bool:
         return all(bool(codes & pressed) for codes in self._hotkey_ecodes)
 
+    @staticmethod
+    def _discover_devices(
+        all_target_codes: set[int],
+        exclude_paths: set[str] | None = None,
+    ) -> list["InputDevice"]:
+        """Return readable evdev keyboard/target-key devices, skipping virtual uinput."""
+        skip = exclude_paths or set()
+        found: list["InputDevice"] = []
+        for path in evdev.list_devices():
+            if path in skip:
+                continue
+            try:
+                dev = InputDevice(path)
+            except Exception:
+                continue
+            name_low = (getattr(dev, "name", "") or "").lower()
+            # Never watch our own transient virtual UInput typing device
+            if "py-evdev-uinput" in name_low:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+                continue
+            try:
+                caps = dev.capabilities()
+                key_caps = caps.get(ecodes.EV_KEY, []) if ecodes.EV_KEY in caps else []
+            except Exception:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+                continue
+            # Include regular keyboards (KEY_A) AND auxiliary devices exposing target keys (e.g. KEY_FN)
+            if ecodes.KEY_A in key_caps or any(c in key_caps for c in all_target_codes):
+                found.append(dev)
+            else:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+        return found
+
     def _run_loop(self) -> None:
         import selectors
 
         selector = selectors.DefaultSelector()
-        for dev in self._devices:
+        active_paths: set[str] = set()
+        for dev in list(self._devices):
             try:
                 selector.register(dev, selectors.EVENT_READ)
+                active_paths.add(getattr(dev, "path", ""))
             except Exception as exc:
-                logger.debug("evdev: cannot register device %s: %s", dev.path, exc)
+                logger.debug(
+                    "evdev: cannot register device %s: %s", getattr(dev, "path", "?"), exc
+                )
 
         pressed: set[int] = set()
         hotkey_all = self._all_hotkey_ecodes()
         tap_detector = (
             MultiTapDetector(required_taps=self._tap_count) if self._tap_count > 1 else None
         )
+        rescan_needed = False
+        last_rescan_ts = 0.0
+        rescan_interval_sec = 5.0
+
+        def _drop_dead_device(dev_obj: "InputDevice", reason: str) -> None:
+            nonlocal rescan_needed
+            dev_path = getattr(dev_obj, "path", "?")
+            try:
+                selector.unregister(dev_obj)
+            except Exception:
+                pass
+            try:
+                dev_obj.close()
+            except Exception:
+                pass
+            active_paths.discard(dev_path)
+            if dev_obj in self._devices:
+                try:
+                    self._devices.remove(dev_obj)
+                except ValueError:
+                    pass
+            # Clear stale held-key state when a keyboard disconnects
+            pressed.clear()
+            self._fired = False
+            if tap_detector is not None:
+                tap_detector.reset()
+            rescan_needed = True
+            logger.info("evdev: unregistered disconnected device %s (%s).", dev_path, reason)
 
         try:
             while not self._stop_event.is_set():
+                # Gentle periodic reconnect only after a disconnect (zero polling when healthy)
+                if rescan_needed and (time.monotonic() - last_rescan_ts) >= rescan_interval_sec:
+                    last_rescan_ts = time.monotonic()
+                    try:
+                        new_devs = self._discover_devices(
+                            self._all_target_codes, exclude_paths=active_paths
+                        )
+                        for nd in new_devs:
+                            try:
+                                selector.register(nd, selectors.EVENT_READ)
+                                self._devices.append(nd)
+                                active_paths.add(getattr(nd, "path", ""))
+                                logger.info(
+                                    "evdev: reconnected keyboard device %s (%s).",
+                                    getattr(nd, "path", "?"),
+                                    getattr(nd, "name", ""),
+                                )
+                            except Exception:
+                                try:
+                                    nd.close()
+                                except Exception:
+                                    pass
+                        if new_devs:
+                            rescan_needed = False
+                    except Exception as exc:
+                        logger.debug("evdev rescan error: %s", exc)
+
+                # If all devices disconnected, sleep cleanly on stop_event instead of spinning
+                if not selector.get_map():
+                    self._stop_event.wait(timeout=1.0)
+                    continue
+
                 events = selector.select(timeout=0.5)
                 if not events:
                     continue
@@ -369,8 +466,12 @@ class EvdevHotkeyListener:
                                     if event.code in hotkey_all:
                                         self._fired = False
                             # value == 2 (autorepeat) ignored
-                    except OSError:
-                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            continue
+                        # Permanently dead/unplugged device (e.g. ENODEV): MUST unregister
+                        # immediately or epoll will return EPOLLERR|EPOLLHUP in a 100% spin loop.
+                        _drop_dead_device(dev, str(exc))
                     except Exception as exc:
                         logger.debug("evdev read error: %s", exc)
         finally:

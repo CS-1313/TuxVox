@@ -29,6 +29,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -153,6 +154,12 @@ def chunk_audio_for_whisper(
 _STRIP_PUNCT_RE = re.compile(r"(?<!\w)['’\-]+|['’\-]+(?!\w)|[^\w\s'’\-]")
 _DASH_SEPARATORS_RE = re.compile(r"[—–]+|-{2,}")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_CATCHWORD_BOUNDARY_PUNCT = r"[.,!?;:…—–\-]"
+
+
+def _is_pure_punctuation(text: str) -> bool:
+    """Return ``True`` only when every character is real Unicode punctuation (not emojis/symbols)."""
+    return bool(text) and all(unicodedata.category(ch).startswith("P") for ch in text)
 
 
 def strip_punctuation_safe(text: str) -> str:
@@ -782,18 +789,28 @@ class Transcriber:
                     continue
                 r = cw["replacement"]
 
-                is_pure_punct = bool(re.fullmatch(r"[^\w\s]+", r))
+                is_pure_punct = _is_pure_punctuation(r)
                 escaped_p = re.escape(p)
+                escaped_r = r.replace("\\", "\\\\")
 
                 if is_pure_punct:
-                    # Consume preceding whitespace AND punctuation, and trailing punctuation
-                    pattern = r"(?i)(?:\s|[^\w\s])*(?<!\w)" + escaped_p + r"(?!\w)[^\w\s]*"
-                    escaped_r = r.replace("\\", "\\\\")
+                    # Consume preceding horizontal spaces and pause/terminal punctuation
+                    # (e.g. "been, question mark" -> "been?", "doing? question mark" -> "doing?"),
+                    # plus trailing punctuation, without eating emojis or newlines.
+                    pattern = (
+                        r"(?i)(?:[ \t]|"
+                        + _CATCHWORD_BOUNDARY_PUNCT
+                        + r")*(?<!\w)"
+                        + escaped_p
+                        + r"(?!\w)"
+                        + _CATCHWORD_BOUNDARY_PUNCT
+                        + r"*"
+                    )
                     text = re.sub(pattern, escaped_r, text)
                 else:
-                    # Leave preceding whitespace alone, preserve trailing punctuation
-                    pattern = r"(?i)(?<!\w)" + escaped_p + r"(?!\w)([^\w\s]*)"
-                    escaped_r = r.replace("\\", "\\\\")
-                    text = re.sub(pattern, escaped_r + r"\1", text)
+                    # Non-punctuation Catchwords (words, emails, emojis) preserve natural
+                    # preceding whitespace/punctuation and trailing punctuation.
+                    pattern = r"(?i)(?<!\w)" + escaped_p + r"(?!\w)"
+                    text = re.sub(pattern, escaped_r, text)
 
         return text

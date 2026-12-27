@@ -28,6 +28,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -106,6 +107,9 @@ class TestFieldTab(Gtk.Box):
 
         self._inspector_auto_scroll = True
         self._programmatic_scroll = False
+        self._session_entries: deque[str] = deque(maxlen=40)
+        self._live_stream_text: str = ""
+        self._session_log_expanded: bool = False
 
         self._build_ui()
         self.reset_to_voice_tab()
@@ -301,6 +305,22 @@ class TestFieldTab(Gtk.Box):
         )
         status_box.append(self._engine_btn)
 
+        self._ai_sep = Gtk.Label(label="|")
+        self._ai_sep.add_css_class("dim-label")
+        self._ai_sep.set_opacity(0.4)
+        self._ai_sep.set_visible(False)
+        status_box.append(self._ai_sep)
+
+        self._ai_model_badge = Gtk.Button()
+        self._ai_model_badge.add_css_class("flat")
+        self._ai_model_badge.add_css_class("engine-badge")
+        self._ai_model_badge.set_tooltip_text("Click to switch or manage Local AI Engines")
+        self._ai_model_badge.set_visible(False)
+        self._ai_model_badge.connect(
+            "clicked", lambda *_: self._win.switch_to_tab("engines", "ai")
+        )
+        status_box.append(self._ai_model_badge)
+
         sep2 = Gtk.Label(label="|")
         sep2.add_css_class("dim-label")
         sep2.set_opacity(0.4)
@@ -428,25 +448,20 @@ class TestFieldTab(Gtk.Box):
         return card
 
     def _build_hacker_terminal(self) -> Gtk.Box:
-        """Build the bottom-half dark monospace auto-scrolling AI Inspector."""
+        """Build the collapsible bottom dark monospace auto-scrolling Session Log."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_vexpand(False)
-        box.set_size_request(-1, 165)
 
         insp_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        insp_title = Gtk.Label(label="AI Inspector")
-        insp_title.add_css_class("heading")
-        insp_title.set_halign(Gtk.Align.START)
-        insp_header.append(insp_title)
 
-        self._ai_model_badge = Gtk.Button()
-        self._ai_model_badge.add_css_class("flat")
-        self._ai_model_badge.add_css_class("engine-badge")
-        self._ai_model_badge.set_tooltip_text("Click to manage Local AI Engines")
-        self._ai_model_badge.connect(
-            "clicked", lambda *_: self._win.switch_to_tab("engines", "ai")
+        self._session_toggle_btn = Gtk.Button(label="▸ Session Log")
+        self._session_toggle_btn.add_css_class("flat")
+        self._session_toggle_btn.add_css_class("heading")
+        self._session_toggle_btn.set_tooltip_text(
+            "Show or hide the live in-memory Session Log (last 40 STT & AI runs)"
         )
-        insp_header.append(self._ai_model_badge)
+        self._session_toggle_btn.connect("clicked", self._on_session_log_toggled)
+        insp_header.append(self._session_toggle_btn)
 
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
@@ -462,13 +477,15 @@ class TestFieldTab(Gtk.Box):
         self._copy_insp_btn.add_css_class("flat")
         self._copy_insp_btn.connect("clicked", self._on_copy_inspector_clicked)
         insp_header.append(self._copy_insp_btn)
+
+        self._clear_insp_btn = Gtk.Button(label="Clear")
+        self._clear_insp_btn.add_css_class("flat")
+        self._clear_insp_btn.set_tooltip_text("Clear Session Log entries")
+        self._clear_insp_btn.connect("clicked", self._on_clear_inspector_clicked)
+        insp_header.append(self._clear_insp_btn)
         box.append(insp_header)
 
         self._inspector_buffer = Gtk.TextBuffer()
-        self._inspector_buffer.set_text(
-            "[TuxVox AI Inspector — Ready]\n"
-            "Click 🧹 Broom or run a Custom Prompt to stream local llama.cpp diagnostics here."
-        )
         self._inspector_view = Gtk.TextView(buffer=self._inspector_buffer)
         self._inspector_view.set_editable(False)
         self._inspector_view.set_cursor_visible(False)
@@ -491,6 +508,7 @@ class TestFieldTab(Gtk.Box):
         vadj.connect("changed", self._on_inspector_adj_changed)
 
         box.append(self._insp_scroll)
+        self._render_session_log()
         return box
 
     def _create_text_tags(self) -> None:
@@ -651,7 +669,13 @@ class TestFieldTab(Gtk.Box):
         ai_model = self._config.get("ai_model") or ""
         ai_ready = self._is_ai_model_ready()
 
-        self._ai_inspector_box.set_visible(ai_enabled)
+        self._ai_inspector_box.set_visible(True)
+        self._ai_sep.set_visible(ai_enabled)
+        self._ai_model_badge.set_visible(ai_enabled)
+        pref = self._config.get("session_log_expanded")
+        expanded = ai_enabled if pref is None else bool(pref)
+        self._apply_session_log_expanded(expanded)
+
         self._mode_switcher_box.set_visible(ai_enabled)
         if not ai_enabled:
             self.reset_to_voice_tab()
@@ -665,12 +689,12 @@ class TestFieldTab(Gtk.Box):
                 self._broom_btn.set_tooltip_text(
                     "Proofread Test Field with local AI (click again mid-run to Stop AI)"
                 )
-                self._paste_clean_label.set_text("Clean Clipboard")
+                self._paste_clean_label.set_text("Broom Clipboard")
                 self._paste_clean_btn.set_tooltip_text(
                     "Paste text from your clipboard and proofread it with Broom"
                 )
             else:
-                self._ai_model_badge.set_label("○ No AI Model Selected (Pure-STT)")
+                self._ai_model_badge.set_label("○ No AI Model")
                 self._broom_btn.set_sensitive(self._is_ai_running)
                 self._broom_btn.set_tooltip_text(
                     "No Active AI Model selected — download or select one in Engines → AI Engines"
@@ -818,7 +842,89 @@ class TestFieldTab(Gtk.Box):
             content.append(Gtk.Label(label="Broom"))
             self._broom_btn.set_child(content)
 
-    # ── AI Hacker Terminal Auto-Scroll Helpers ───────────────────────
+    # ── Unified Rolling Session Log (STT + Inline + Local AI) ────────
+
+    _SESSION_LOG_SEP: str = "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+
+    def _apply_session_log_expanded(self, expanded: bool) -> None:
+        self._session_log_expanded = expanded
+        self._session_toggle_btn.set_label("▾ Session Log" if expanded else "▸ Session Log")
+        self._insp_scroll.set_visible(expanded)
+        self._copy_insp_btn.set_visible(expanded)
+        self._clear_insp_btn.set_visible(expanded)
+        if not expanded:
+            self._jump_bottom_btn.set_visible(False)
+            self._ai_inspector_box.set_size_request(-1, -1)
+        else:
+            self._ai_inspector_box.set_size_request(-1, 170)
+            if self._inspector_auto_scroll:
+                GLib.idle_add(self._scroll_inspector_to_bottom)
+
+    def _on_session_log_toggled(self, _btn: Gtk.Button) -> None:
+        new_state = not self._session_log_expanded
+        self._config.set("session_log_expanded", new_state)
+        self._apply_session_log_expanded(new_state)
+
+    def _on_clear_inspector_clicked(self, _btn: Gtk.Button) -> None:
+        self._session_entries.clear()
+        self._live_stream_text = ""
+        self._inspector_auto_scroll = True
+        self._jump_bottom_btn.set_visible(False)
+        self._render_session_log()
+        self._win.show_toast("Session Log cleared")
+
+    def _render_session_log(self) -> None:
+        parts = list(self._session_entries)
+        if self._live_stream_text:
+            parts.append(self._live_stream_text)
+        if not parts:
+            self._inspector_buffer.set_text(
+                "[TuxVox Session Log — Ready]\n"
+                "Recent dictations (Test Field & Inline Mode) and Local AI runs appear here "
+                "(rolling last 40 entries, in-memory only)."
+            )
+            return
+        self._inspector_buffer.set_text(self._SESSION_LOG_SEP.join(parts))
+
+    def append_session_log_entry(self, block: str) -> bool:
+        """Append a completed STT or AI entry to the rolling 40-entry Session Log."""
+        cleaned = (block or "").strip()
+        if not cleaned:
+            return False
+        self._live_stream_text = ""
+        self._session_entries.append(cleaned)
+        self._render_session_log()
+        if self._inspector_auto_scroll and self._session_log_expanded:
+            GLib.idle_add(self._scroll_inspector_to_bottom)
+        return False
+
+    def log_stt_event(
+        self,
+        source: str,
+        model_name: str,
+        text: str,
+        duration_sec: float = 0.0,
+        catchwords_used: bool = False,
+        delivery: str = "",
+    ) -> bool:
+        """Record a Panel STT or Inline STT transcription in the Session Log."""
+        ts = datetime.now().strftime("%H:%M:%S")
+        bits = [f"[{ts}] {source}", model_name or "Speech Engine"]
+        if duration_sec > 0:
+            bits.append(f"{duration_sec:.2f}s")
+        bits.append(f"catchwords: {'on' if catchwords_used else 'off'}")
+        if delivery:
+            bits.append(delivery)
+        body = text.strip() if text and text.strip() else "(no speech detected)"
+        block = f"{' | '.join(bits)}\n--- TRANSCRIPT ---\n{body}"
+        return self.append_session_log_entry(block)
+
+    def log_ai_result_entry(self, result: AIEngineResult, source: str = "") -> bool:
+        """Append a completed AIEngineResult (e.g. Inline Auto-Groom) to the Session Log."""
+        block = self._win._ai_engine.format_diagnostic_block(result)
+        if source:
+            block = f"[{source}]\n{block}"
+        return self.append_session_log_entry(block)
 
     def _on_inspector_scroll_changed(self, adj: Gtk.Adjustment) -> None:
         if self._programmatic_scroll:
@@ -856,38 +962,38 @@ class TestFieldTab(Gtk.Box):
         self._inspector_stream_header = header_label
         self._jump_bottom_btn.set_visible(False)
         ts = datetime.now().strftime("%H:%M:%S")
-        self._inspector_buffer.set_text(
-            f"[{ts}] {header_label} | Loading model…\n--- RAW OUTPUT ---\n"
-        )
-        GLib.idle_add(self._scroll_inspector_to_bottom)
+        self._live_stream_text = f"[{ts}] {header_label} | Loading model…\n--- RAW OUTPUT ---\n"
+        self._render_session_log()
+        if self._session_log_expanded:
+            GLib.idle_add(self._scroll_inspector_to_bottom)
 
     def _inspector_show_input(self, system_prompt: str, user_message: str) -> bool:
         """Display the exact --- INPUT --- block above --- RAW OUTPUT --- as soon as inference begins."""
         ts = datetime.now().strftime("%H:%M:%S")
         header_label = getattr(self, "_inspector_stream_header", "AI")
-        self._inspector_buffer.set_text(
+        self._live_stream_text = (
             f"[{ts}] {header_label} | Running…\n"
             f"--- INPUT ---\n"
             f"[SYSTEM]\n{system_prompt}\n\n"
             f"[USER]\n{user_message}\n"
             f"--- RAW OUTPUT ---\n"
         )
-        if self._inspector_auto_scroll:
+        self._render_session_log()
+        if self._inspector_auto_scroll and self._session_log_expanded:
             self._scroll_inspector_to_bottom()
         return False
 
     def _inspector_append_token(self, token: str) -> bool:
+        self._live_stream_text += token
         end_iter = self._inspector_buffer.get_end_iter()
         self._inspector_buffer.insert(end_iter, token)
-        if self._inspector_auto_scroll:
+        if self._inspector_auto_scroll and self._session_log_expanded:
             self._scroll_inspector_to_bottom()
         return False
 
     def _inspector_show_final(self, result: AIEngineResult) -> None:
         block = self._win._ai_engine.format_diagnostic_block(result)
-        self._inspector_buffer.set_text(block)
-        if self._inspector_auto_scroll:
-            GLib.idle_add(self._scroll_inspector_to_bottom)
+        self.append_session_log_entry(block)
 
     # ── Broom (Whole-Input & Sentence-by-Sentence Stepper) ───────────
 
@@ -1032,7 +1138,7 @@ class TestFieldTab(Gtk.Box):
         if v in (AIVerdict.REJECTED_MEMORY, AIVerdict.REJECTED_CONTEXT):
             self._finish_sentence_stepper(
                 toast=result.guardrail_notice
-                or "Request blocked by Resource Guardrail — see AI Inspector."
+                or "Request blocked by Resource Guardrail — see Session Log."
             )
             return False
 
@@ -1303,16 +1409,16 @@ class TestFieldTab(Gtk.Box):
             self.set_status_ready()
             self._win.show_toast("AI pass stopped.")
         elif v == AIVerdict.REJECTED_MEMORY:
-            self.set_status_error("Blocked by Resource Guardrail — see AI Inspector")
+            self.set_status_error("Blocked by Resource Guardrail — see Session Log")
             self._win.show_toast(
                 result.guardrail_notice
-                or "Rejected due to limited RAM — check AI Inspector for details."
+                or "Rejected due to limited RAM — check Session Log for details."
             )
         elif v == AIVerdict.REJECTED_CONTEXT:
-            self.set_status_error("Blocked by Context Guardrail — see AI Inspector")
+            self.set_status_error("Blocked by Context Guardrail — see Session Log")
             self._win.show_toast(
                 result.guardrail_notice
-                or "Rejected: payload exceeds context window — check AI Inspector."
+                or "Rejected: payload exceeds context window — check Session Log."
             )
         elif v == AIVerdict.LOOP_ABORTED:
             self.set_status_error("Loop aborted — original text kept")
@@ -1780,6 +1886,16 @@ class TestFieldTab(Gtk.Box):
         elif final_text:
             self._win.append_transcription_text(final_text, mode="Panel Mode")
 
+        spec = get_speech_model_spec(resolve_speech_model_id(self._config.get("model")))
+        self.log_stt_event(
+            source="Panel STT",
+            model_name=spec.name,
+            text=final_text,
+            duration_sec=result.duration,
+            catchwords_used=bool(self._config.get("catchwords_mode", False)),
+            delivery="Live Preview → Test Field" if final_text else "No speech detected",
+        )
+
         if not final_text:
             self.set_status_error("No speech detected")
             self._win.show_toast("No speech detected — try speaking closer to the mic.")
@@ -1796,6 +1912,16 @@ class TestFieldTab(Gtk.Box):
         self._set_record_button_state("idle")
 
         final_text = result.text.strip()
+        spec = get_speech_model_spec(resolve_speech_model_id(self._config.get("model")))
+        self.log_stt_event(
+            source="Panel STT",
+            model_name=spec.name,
+            text=final_text,
+            duration_sec=result.duration,
+            catchwords_used=bool(self._config.get("catchwords_mode", False)),
+            delivery="Test Field" if final_text else "No speech detected",
+        )
+
         if not final_text:
             self.set_status_error("No speech detected")
             self._win.show_toast("No speech detected — try speaking closer to the mic.")
@@ -1914,4 +2040,4 @@ class TestFieldTab(Gtk.Box):
         Gdk.Display.get_default().get_clipboard().set(text)
         self._copy_insp_btn.set_label("Copied!")
         GLib.timeout_add(1500, lambda: self._copy_insp_btn.set_label("Copy") or False)
-        self._win.show_toast("Copied AI Inspector output")
+        self._win.show_toast("Copied Session Log")

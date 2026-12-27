@@ -196,6 +196,8 @@ class InlineManager:
                 else:
                     self._silence_detector = None
 
+                if hasattr(self._app_window, "pause_mic_test"):
+                    self._app_window.pause_mic_test()
                 self._app_window._recorder.start(device=mic, level_callback=level_cb)
                 self._app_window._is_recording = True
 
@@ -252,6 +254,9 @@ class InlineManager:
                 model_id=ai_model,
                 profile=profile,
             )
+            log_ai = getattr(self._app_window, "log_session_ai_result", None)
+            if callable(log_ai):
+                log_ai(res, source="Inline Auto-Groom")
             if res.verdict == AIVerdict.ACCEPTED and res.final_text.strip():
                 logger.info(
                     "Inline Auto-Groom accepted (sim=%.0f%%, gen=%.2fs).",
@@ -287,6 +292,18 @@ class InlineManager:
                 catchwords=catchwords,
             )
 
+            spec = get_speech_model_spec(model_id)
+            log_stt = getattr(self._app_window, "log_session_stt", None)
+            if callable(log_stt):
+                log_stt(
+                    source="Inline STT",
+                    model_name=spec.name,
+                    text=result.text,
+                    duration_sec=result.duration,
+                    catchwords_used=catchwords_mode,
+                    delivery="Finalized" if result.text.strip() else "No speech detected",
+                )
+
             final_text = self._post_process_for_inline(result.text)
             GLib.idle_add(self._on_transcription_complete, final_text)
 
@@ -315,6 +332,9 @@ class InlineManager:
         success, err_msg = self.inline_typer.type_text(text_to_type)
         if not success:
             logger.warning(f"Inline typing failed, falling back to panel: {err_msg}")
+            log_note = getattr(self._app_window, "log_session_note", None)
+            if callable(log_note):
+                log_note(f"[Inline Delivery] Typing failed ({err_msg}) — fell back to Test Field.")
             chime.play("error")
             self._app_window.append_transcription_text(text, mode="Panel Mode")
             self._app_window.flash_taskbar()

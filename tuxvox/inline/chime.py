@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 from typing import Final
 
 from tuxvox.logger import logger
@@ -93,14 +94,22 @@ def play(chime: str) -> None:
 
 
 def _spawn(cmd: list[str]) -> bool:
-    """Launch *cmd* detached; return ``True`` if it started."""
+    """Launch *cmd* detached and reap it once finished so no zombie processes accumulate."""
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
         )
+
+        def _reap(p: subprocess.Popen) -> None:
+            try:
+                p.wait(timeout=10)
+            except Exception:
+                pass
+
+        threading.Thread(target=_reap, args=(proc,), name="chime-reap", daemon=True).start()
         return True
     except Exception as exc:
         logger.debug("Failed to spawn chime command %s: %s", cmd, exc)

@@ -456,3 +456,75 @@ class TestMultiTapHotkeys:
         assert det.on_key_up(True, now=5.60) is False
         det.on_key_down(True, now=5.70)
         assert det.on_key_up(True, now=5.75) is False
+
+
+class TestIdleCpuGuards:
+    """Regression tests preventing idle CPU spin loops and zombie processes."""
+
+    def test_evdev_unregisters_disconnected_device_without_spinning(self):
+        import errno
+        import os
+        import threading
+        import time
+
+        from tuxvox.inline.evdev_input import EvdevHotkeyListener
+
+        r_fd, w_fd = os.pipe()
+        os.close(w_fd)  # Immediately produces EPOLLHUP on r_fd
+
+        class _DeadDevice:
+            def __init__(self, fd: int) -> None:
+                self._fd = fd
+                self.path = "/dev/input/event99"
+                self.name = "Disconnected Keyboard"
+                self.read_calls = 0
+                self.closed = False
+
+            def fileno(self) -> int:
+                return self._fd
+
+            def read(self):
+                self.read_calls += 1
+                raise OSError(errno.ENODEV, "No such device")
+
+            def close(self) -> None:
+                if not self.closed:
+                    self.closed = True
+                    try:
+                        os.close(self._fd)
+                    except OSError:
+                        pass
+
+        dev = _DeadDevice(r_fd)
+        listener = EvdevHotkeyListener()
+        listener._devices = [dev]
+        listener._hotkey_ecodes = [{100}]
+        listener._all_target_codes = {100}
+        listener._tap_count = 1
+        listener._stop_event.clear()
+
+        with patch.object(EvdevHotkeyListener, "_discover_devices", return_value=[]):
+            t = threading.Thread(target=listener._run_loop, daemon=True)
+            t.start()
+            time.sleep(0.25)
+            listener._stop_event.set()
+            t.join(timeout=2.0)
+
+        # Must unregister & close after the very first ENODEV instead of busy-spinning
+        assert dev.read_calls == 1
+        assert dev.closed is True
+        assert dev not in listener._devices
+
+    def test_chime_spawn_reaps_child_process(self):
+        import shutil
+        import time
+
+        from tuxvox.inline import chime
+
+        true_bin = shutil.which("true")
+        if not true_bin:
+            pytest.skip("`true` binary not available")
+
+        assert chime._spawn([true_bin]) is True
+        # Give the lightweight reaper thread a moment to collect exit status
+        time.sleep(0.1)

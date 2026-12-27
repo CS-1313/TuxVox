@@ -91,6 +91,7 @@ class OverlayWindow(Gtk.Window):
 
         self._hotkey_label: str = hotkey_label
         self._auto_hide_id: int | None = None
+        self._current_state: str = ""
 
         # ── Window chrome ────────────────────────────────────────────
         self.set_decorated(False)
@@ -147,10 +148,14 @@ class OverlayWindow(Gtk.Window):
                 ``app_name`` for ``'done_inline'``.
         """
         self._cancel_auto_hide()
+        self._current_state = state
 
         if state == "listening":
             self._label.set_text("🎤 TuxVox — Listening…")
-            self._label.add_css_class("sf-pulsing")
+            if self.get_visible():
+                self._label.add_css_class("sf-pulsing")
+            else:
+                self._label.remove_css_class("sf-pulsing")
             self._hint.set_text(f"Press {self._hotkey_label} again to stop")
             self._hint.set_visible(True)
 
@@ -184,6 +189,8 @@ class OverlayWindow(Gtk.Window):
 
     def show_overlay(self) -> None:
         """Present the overlay window."""
+        if self._current_state == "listening":
+            self._label.add_css_class("sf-pulsing")
         self.set_visible(True)
         self.present()
         logger.debug("Overlay shown.")

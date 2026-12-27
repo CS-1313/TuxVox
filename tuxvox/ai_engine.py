@@ -368,7 +368,7 @@ class AIEngine:
           - ``n_ctx`` (int): effective context window (possibly auto-scaled up to 16,384)
           - ``ctx_auto_scaled`` (bool)
           - ``rerouted_from`` (str)
-          - ``report`` (str): formatted multi-line report for AI Inspector & AI Diagnostic Log
+          - ``report`` (str): formatted multi-line report for Session Log & AI Diagnostic Log
           - ``notice`` (str): concise plain-language toast / status summary
           - ``reason`` (str): concise verdict reason
         """
@@ -433,7 +433,7 @@ class AIEngine:
                     "report": report,
                     "notice": (
                         f"Rejected: input needs ~{est_needed_ctx:,} tokens (limit {configured_ctx:,}) "
-                        "— see AI Inspector."
+                        "— see Session Log."
                     ),
                     "reason": reason,
                 }
@@ -463,7 +463,7 @@ class AIEngine:
                     "rerouted_from": "",
                     "report": report,
                     "notice": (
-                        f"Rejected: payload exceeds {MAX_DYNAMIC_CTX:,}-token CPU cap — see AI Inspector."
+                        f"Rejected: payload exceeds {MAX_DYNAMIC_CTX:,}-token CPU cap — see Session Log."
                     ),
                     "reason": reason,
                 }
@@ -585,7 +585,7 @@ class AIEngine:
             "rerouted_from": "",
             "report": report,
             "notice": (
-                f"Rejected: limited RAM ({avail_gb:.1f} GB available) — see AI Inspector for details."
+                f"Rejected: limited RAM ({avail_gb:.1f} GB available) — see Session Log for details."
             ),
             "reason": reason,
         }
@@ -672,6 +672,144 @@ class AIEngine:
     # ------------------------------------------------------------------
     # Model Loading
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _apply_no_think_prefill(prompt: str, thinking_mode: bool) -> str:
+        """Close any open ``<think>`` prefix (or append an empty closed block) when OFF."""
+        if thinking_mode:
+            return prompt
+        if prompt.endswith("<think>\n"):
+            return prompt + "\n</think>\n\n"
+        if prompt.endswith("<think>"):
+            return prompt + "\n\n</think>\n\n"
+        if "</think>" not in prompt[-32:]:
+            return prompt + "<think>\n\n</think>\n\n"
+        return prompt
+
+    @staticmethod
+    def _render_chat_template(
+        tmpl: str,
+        messages: list[dict[str, str]],
+        bos: str,
+        eos: str,
+        thinking_mode: bool,
+    ) -> tuple[str, list[str], bool]:
+        """Render a GGUF Jinja chat template with ``enable_thinking=thinking_mode``.
+
+        Prefers ``llama_cpp.llama_chat_format.Jinja2ChatFormatter`` (which handles
+        HF ``{% generation %}`` tags used by LFM2.5) and falls back to ``jinja2``
+        directly when ``llama_cpp`` is not installed (e.g. lightweight CI).
+        """
+        try:
+            from llama_cpp import llama_chat_format
+
+            formatter = llama_chat_format.Jinja2ChatFormatter(
+                template=tmpl,
+                eos_token=eos,
+                bos_token=bos,
+                add_generation_prompt=True,
+            )
+            formatted = formatter(messages=messages, enable_thinking=thinking_mode)
+            stops = [s for s in (formatted.stop or []) if isinstance(s, str) and s]
+            return formatted.prompt, stops, bool(formatted.added_special)
+        except ImportError:
+            import jinja2
+            import jinja2.ext
+            from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+            env = ImmutableSandboxedEnvironment(
+                loader=jinja2.BaseLoader(),
+                trim_blocks=True,
+                lstrip_blocks=True,
+                extensions=[jinja2.ext.loopcontrols],
+            )
+            rendered = env.from_string(tmpl).render(
+                messages=messages,
+                eos_token=eos,
+                bos_token=bos,
+                add_generation_prompt=True,
+                enable_thinking=thinking_mode,
+            )
+            stops = [eos] if eos else []
+            return rendered, stops, True
+
+    @staticmethod
+    def _try_build_thinking_controlled_prompt(
+        llama_obj: Any,
+        messages: list[dict[str, str]],
+        model_id: str,
+        thinking_mode: bool,
+    ) -> tuple[list[int], list[str]] | None:
+        """Build a tokenized prompt with explicit Thinking Mode OFF/ON control.
+
+        ``llama-cpp-python``'s ``create_chat_completion()`` does not expose
+        ``enable_thinking`` and cannot close template-forced ``<think>`` prefixes
+        (e.g. DeepSeek-R1, LFM2.5-2.6B, LFM2.5-1.2B-Thinking, Qwen3.5-4B).
+        When the loaded GGUF carries a Jinja chat template that references
+        ``<think>`` / ``enable_thinking`` (or is a known thinking model), render
+        it directly with ``enable_thinking=thinking_mode`` and, when Thinking
+        Mode is OFF, prefill a closed empty ``<think>\\n\\n</think>\\n\\n`` block
+        so generation skips reasoning tokens cleanly.
+
+        Returns ``(prompt_tokens, stop_strings)`` or ``None`` to use the standard
+        ``create_chat_completion()`` path.
+        """
+        meta = getattr(llama_obj, "metadata", None)
+        if not isinstance(meta, dict):
+            return None
+        tmpl = meta.get("tokenizer.chat_template")
+        if not isinstance(tmpl, str) or not tmpl.strip():
+            return None
+
+        spec = AI_MODELS.get(model_id)
+        is_thinking_capable = bool(
+            (spec is not None and spec.supports_thinking)
+            or "<think>" in tmpl
+            or "</think>" in tmpl
+            or "enable_thinking" in tmpl
+        )
+        if not is_thinking_capable:
+            return None
+
+        for attr in ("tokenize", "detokenize", "token_bos", "token_eos", "create_completion"):
+            if not callable(getattr(llama_obj, attr, None)):
+                return None
+
+        try:
+            bos_id = llama_obj.token_bos()
+            eos_id = llama_obj.token_eos()
+            bos = (
+                llama_obj.detokenize([bos_id], special=True).decode("utf-8", errors="ignore")
+                if isinstance(bos_id, int) and bos_id >= 0
+                else ""
+            )
+            eos = (
+                llama_obj.detokenize([eos_id], special=True).decode("utf-8", errors="ignore")
+                if isinstance(eos_id, int) and eos_id >= 0
+                else ""
+            )
+
+            prompt, stop, added_special = AIEngine._render_chat_template(
+                tmpl=tmpl,
+                messages=messages,
+                bos=bos,
+                eos=eos,
+                thinking_mode=thinking_mode,
+            )
+            prompt = AIEngine._apply_no_think_prefill(prompt, thinking_mode=thinking_mode)
+
+            tokens = llama_obj.tokenize(
+                prompt.encode("utf-8"),
+                add_bos=not added_special,
+                special=True,
+            )
+            for tok in ("<|im_end|>", "<｜end▁of▁sentence｜>", "<|endoftext|>"):
+                if tok in tmpl and tok not in stop:
+                    stop.append(tok)
+            return tokens, stop
+        except Exception as exc:
+            logger.debug("Thinking-controlled prompt builder fell back to chat API: %s", exc)
+            return None
 
     def _build_llama(self, model_path: str, n_ctx: int, n_threads: int) -> Any:
         """Instantiate ``llama_cpp.Llama`` CPU-only (isolated for clean unit mocking)."""
@@ -1170,7 +1308,24 @@ class AIEngine:
                         min_repeats=4,
                     )
 
-                    stream_iter = llama_obj.create_chat_completion(**completion_kwargs)
+                    controlled = self._try_build_thinking_controlled_prompt(
+                        llama_obj=llama_obj,
+                        messages=messages,
+                        model_id=eff_model_id,
+                        thinking_mode=thinking_mode,
+                    )
+                    if controlled is not None:
+                        prompt_tokens, stop_strs = controlled
+                        raw_kwargs = {
+                            k: v for k, v in completion_kwargs.items() if k != "messages"
+                        }
+                        raw_kwargs["prompt"] = prompt_tokens
+                        if stop_strs:
+                            raw_kwargs["stop"] = stop_strs
+                        stream_iter = llama_obj.create_completion(**raw_kwargs)
+                    else:
+                        stream_iter = llama_obj.create_chat_completion(**completion_kwargs)
+
                     try:
                         for chunk in stream_iter:
                             if cancel_ev.is_set():
@@ -1183,8 +1338,11 @@ class AIEngine:
                             delta = ""
                             choices = chunk.get("choices") if isinstance(chunk, dict) else None
                             if choices:
-                                d = choices[0].get("delta") or {}
-                                delta = d.get("content") or ""
+                                c0 = choices[0]
+                                if isinstance(c0.get("delta"), dict):
+                                    delta = c0["delta"].get("content") or ""
+                                elif "text" in c0:
+                                    delta = c0.get("text") or ""
 
                             if delta:
                                 raw_parts.append(delta)

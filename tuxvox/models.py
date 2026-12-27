@@ -327,22 +327,6 @@ AI_MODELS: dict[str, AIModelSpec] = {
         supports_thinking=True,
         description="Distilled reasoning model well-suited for tricky punctuation and restructuring.",
     ),
-    "qwen3-1.7b": AIModelSpec(
-        id="qwen3-1.7b",
-        name="Qwen3-1.7B",
-        folder_name="Qwen3-1.7B",
-        tier="thinking",
-        tier_label="Thinking / Reasoning",
-        quant="Q4_K_M",
-        gguf_url=(
-            "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/" "Qwen3-1.7B-Q4_K_M.gguf"
-        ),
-        gguf_filename="Qwen3-1.7B-Q4_K_M.gguf",
-        download_size_mb=1056,
-        min_ram_gb=8.0,
-        supports_thinking=True,
-        description="Dual thinking / non-thinking local model balancing speed and accuracy.",
-    ),
     # Fast Non-Thinking / Low-RAM
     "ibm-granite-4.0-nano-350m": AIModelSpec(
         id="ibm-granite-4.0-nano-350m",
@@ -377,22 +361,6 @@ AI_MODELS: dict[str, AIModelSpec] = {
         min_ram_gb=4.0,
         supports_thinking=False,
         description="Fast, disciplined non-thinking model tuned for concise instruction following.",
-    ),
-    "qwen3-0.6b": AIModelSpec(
-        id="qwen3-0.6b",
-        name="Qwen3-0.6B",
-        folder_name="Qwen3-0.6B",
-        tier="fast",
-        tier_label="Fast / Low-RAM",
-        quant="Q4_K_M",
-        gguf_url=(
-            "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/" "Qwen3-0.6B-Q4_K_M.gguf"
-        ),
-        gguf_filename="Qwen3-0.6B-Q4_K_M.gguf",
-        download_size_mb=378,
-        min_ram_gb=4.0,
-        supports_thinking=False,
-        description="Very fast sub-billion parameter model for low-latency CPU cleanup.",
     ),
     "qwen3.5-0.8b": AIModelSpec(
         id="qwen3.5-0.8b",
@@ -449,8 +417,8 @@ AI_MODELS: dict[str, AIModelSpec] = {
         id="lfm2.5-2.6b",
         name="LFM2.5-2.6B",
         folder_name="LFM2.5-2.6B",
-        tier="high_capacity",
-        tier_label="Higher-Capacity (16 GB+ RAM)",
+        tier="thinking",
+        tier_label="Thinking / Reasoning",
         quant="Q4_K_M",
         gguf_url=(
             "https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF/resolve/main/"
@@ -459,8 +427,8 @@ AI_MODELS: dict[str, AIModelSpec] = {
         gguf_filename="LFM2.5-2.6B-Q4_K_M.gguf",
         download_size_mb=1597,
         min_ram_gb=16.0,
-        supports_thinking=False,
-        description="High-quality hybrid architecture with strong CPU throughput (recommended for 16 GB+ RAM).",
+        supports_thinking=True,
+        description="Higher-capacity hybrid reasoning model with strong CPU throughput (recommended for 16 GB+ RAM).",
     ),
     "ibm-granite-4.0-micro-3b": AIModelSpec(
         id="ibm-granite-4.0-micro-3b",
@@ -478,6 +446,22 @@ AI_MODELS: dict[str, AIModelSpec] = {
         min_ram_gb=16.0,
         supports_thinking=False,
         description="Top-tier local proofreading and creative prompt adherence (recommended for 16 GB+ RAM).",
+    ),
+    "qwen3.5-4b": AIModelSpec(
+        id="qwen3.5-4b",
+        name="Qwen3.5-4B",
+        folder_name="Qwen3.5-4B",
+        tier="thinking",
+        tier_label="Thinking / Reasoning",
+        quant="Q4_K_M",
+        gguf_url=(
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/" "Qwen3.5-4B-Q4_K_M.gguf"
+        ),
+        gguf_filename="Qwen3.5-4B-Q4_K_M.gguf",
+        download_size_mb=2614,
+        min_ram_gb=16.0,
+        supports_thinking=True,
+        description="High-accuracy 4B Qwen3.5 reasoning model for complex custom prompts and proofreading (recommended for 16 GB+ RAM).",
     ),
 }
 

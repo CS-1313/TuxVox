@@ -17,7 +17,7 @@
       An opt-in Experimental Local AI Cleaning engine powered by embedded
       llama.cpp (off by default for lightweight Pure-STT speed) adds local GGUF
       proofreading (Sentence-by-Sentence Stepper and Whole Input), Custom
-      Prompts, Clean Clipboard, Auto-Groom, and an interactive AI Inspector.
+      Prompts, Broom Clipboard, Auto-Groom, and an interactive Session Log.
     </p>
     <p>
       🔒 100% Private and Offline — All speech and optional local AI models run
@@ -38,6 +38,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-27">
+      <description>
+        <p>v0.7.0: Unified collapsible Session Log on Test Field (rolling 40 in-memory entries across Panel STT, Inline Mode, Broom, and Custom Prompts), true Thinking Mode OFF/ON control via Jinja enable_thinking and closed think-block prefills, idle-CPU fixes (evdev dead-device unregister and reconnect, auto-pausing live mic meter when unfocused/hidden, chime subprocess reaping, and hidden overlay CSS guard), AI model catalog refresh (removed legacy Qwen3, added Qwen3.5-4B, recategorized LFM2.5-2.6B as Thinking), reordered 5-tab bar (Test Field | Custom | Engines | Settings | Setup), bottom status bar AI badge, Broom Clipboard label, and sentence-splitter/Catchwords punctuation edge-case fixes.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-17">
       <description>
         <p>v0.6.0: Double-tap and triple-tap global Record Shortcuts (Left/Right modifiers and Fn), pre-flight Resource &amp; Context Guardrails (Smart/Dynamic auto-scaling up to 16,384 tokens and smaller installed GGUF rerouting, Safe/Reject, No Guardrails), --- INPUT --- and --- GUARDRAIL --- AI Inspector and log diagnostics, editable Custom Prompts system guardrail, Non-Thinking-first AI catalog with Rec. RAM badges, uncropped ReadableComboRow dropdowns, reordered 5-tab bar, and retired legacy cadence/confidence settings.</p>

@@ -15,8 +15,8 @@
 
 Houses the native libadwaita top-tab shell:
   1. Test Field (default landing tab)
-  2. Engines (50/50 Speech Engines | AI Engines)
-  3. Custom (50/50 Catchwords | Custom Prompts)
+  2. Custom (50/50 Catchwords | Custom Prompts)
+  3. Engines (50/50 Speech Engines | AI Engines)
   4. Settings (50/50 Speech Settings | AI Settings)
   5. Setup (Readiness Checklist, Log Viewer, Update & Uninstall)
 """
@@ -91,6 +91,11 @@ class AppWindow(Adw.ApplicationWindow):
         if self._config.get("inline_mode"):
             self.toggle_inline_mode(True)
 
+        # Automatically pause the live Settings mic level meter whenever the
+        # window loses focus, is minimized, or is hidden to the background.
+        self.connect("notify::is-active", self._on_window_activity_changed)
+        self.connect("notify::visible", self._on_window_activity_changed)
+
     # ── UI Construction ──────────────────────────────────────────────
 
     def _build_ui(self) -> None:
@@ -122,8 +127,8 @@ class AppWindow(Adw.ApplicationWindow):
 
         pages = [
             ("test_field", "Test Field", "document-edit-symbolic", self._test_field_tab),
-            ("engines", "Engines", "drive-harddisk-symbolic", self._engines_tab),
             ("custom", "Custom", "edit-find-replace-symbolic", self._custom_tab),
+            ("engines", "Engines", "drive-harddisk-symbolic", self._engines_tab),
             ("settings", "Settings", "preferences-system-symbolic", self._settings_tab),
             ("setup", "Setup", "emblem-ok-symbolic", self._setup_tab),
         ]
@@ -189,9 +194,18 @@ class AppWindow(Adw.ApplicationWindow):
             elif tab_name == "custom":
                 self._custom_tab.set_subtab(subtab)
 
+    def _on_window_activity_changed(self, *_args) -> None:
+        """Pause the Settings live mic meter whenever the window is unfocused or hidden."""
+        if not hasattr(self, "_settings_tab") or not hasattr(self, "_view_stack"):
+            return
+        active_tab = self._view_stack.get_visible_child_name()
+        is_focused_and_visible = bool(self.get_visible() and self.is_active())
+        self._settings_tab.set_tab_visible(active_tab == "settings" and is_focused_and_visible)
+
     def _on_top_tab_changed(self, stack: Adw.ViewStack, _pspec) -> None:
         active = stack.get_visible_child_name()
-        self._settings_tab.set_tab_visible(active == "settings")
+        is_focused_and_visible = bool(self.get_visible() and self.is_active())
+        self._settings_tab.set_tab_visible(active == "settings" and is_focused_and_visible)
         if active == "setup":
             self._setup_tab.refresh_ui_state()
         elif active == "engines":
@@ -247,6 +261,37 @@ class AppWindow(Adw.ApplicationWindow):
         if hasattr(self, "_settings_tab"):
             self._settings_tab.refresh_ai_memory_status()
         return False
+
+    def log_session_stt(
+        self,
+        source: str,
+        model_name: str,
+        text: str,
+        duration_sec: float = 0.0,
+        catchwords_used: bool = False,
+        delivery: str = "",
+    ) -> None:
+        """Thread-safe bridge to record an STT run in the Test Field Session Log."""
+        if hasattr(self, "_test_field_tab"):
+            GLib.idle_add(
+                self._test_field_tab.log_stt_event,
+                source,
+                model_name,
+                text,
+                duration_sec,
+                catchwords_used,
+                delivery,
+            )
+
+    def log_session_ai_result(self, result, source: str = "") -> None:
+        """Thread-safe bridge to record a Local AI run (e.g. Inline Auto-Groom) in Session Log."""
+        if hasattr(self, "_test_field_tab"):
+            GLib.idle_add(self._test_field_tab.log_ai_result_entry, result, source)
+
+    def log_session_note(self, block: str) -> None:
+        """Thread-safe bridge to append a diagnostic note to the Session Log."""
+        if hasattr(self, "_test_field_tab"):
+            GLib.idle_add(self._test_field_tab.append_session_log_entry, block)
 
     def open_autoconfig_mic(self) -> None:
         self._settings_tab.open_autoconfig_mic_dialog()

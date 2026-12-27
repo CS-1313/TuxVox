@@ -32,6 +32,8 @@ from dataclasses import dataclass
 
 _ABBREVIATIONS: frozenset[str] = frozenset(
     {
+        "a.m",
+        "p.m",
         "mr",
         "mrs",
         "ms",
@@ -45,8 +47,17 @@ _ABBREVIATIONS: frozenset[str] = frozenset(
         "e.g",
         "i.e",
         "u.s",
+        "u.s.a",
         "u.k",
+        "ph.d",
+        "m.d",
+        "b.c",
+        "a.d",
+        "approx",
+        "dept",
+        "est",
         "fig",
+        "gov",
         "no",
         "inc",
         "ltd",
@@ -66,6 +77,9 @@ _ABBREVIATIONS: frozenset[str] = frozenset(
     }
 )
 
+# Dotted multi-letter initialisms/abbreviations like "a.m", "p.m", "u.k", "u.s.a"
+_DOTTED_ABBREV_RE = re.compile(r"^(?:[a-z]\.)+[a-z]$")
+
 # Terminal punctuation (+ optional closing quotes/brackets) followed by horizontal spaces
 _TERMINAL_SPLIT_RE = re.compile(r"([.!?]+[\"'”’\)\]]*)([ \t]+)")
 
@@ -84,8 +98,17 @@ def _word_count(text: str) -> int:
 
 
 def _is_abbreviation_before(line: str, punct_pos: int, punct_text: str) -> bool:
-    """Return ``True`` if a single period at *punct_pos* closes an abbreviation."""
-    if not punct_text.startswith(".") or punct_text.startswith(".."):
+    """Return ``True`` if the punctuation at *punct_pos* should NOT split a sentence.
+
+    Protects:
+      - Ellipses (``..``, ``...``)
+      - Common abbreviations & dotted time markers / acronyms
+        (``a.m.``, ``p.m.``, ``U.K.``, ``U.S.``, ``e.g.``, ``i.e.``, ``Mr.``, ``Dr.``)
+      - Single-letter initials (``J.``, ``A.``)
+    """
+    if punct_text.startswith(".."):
+        return True
+    if not punct_text.startswith("."):
         return False
     # Extract the token immediately preceding the period
     i = punct_pos - 1
@@ -94,12 +117,20 @@ def _is_abbreviation_before(line: str, punct_pos: int, punct_text: str) -> bool:
     token = line[i + 1 : punct_pos].lstrip("\"'“‘([").lower()
     if not token:
         return False
-    if token in _ABBREVIATIONS:
+    if token in _ABBREVIATIONS or _DOTTED_ABBREV_RE.match(token):
         return True
     # Single-letter initials like "J." or "A."
     if len(token) == 1 and token.isalpha():
         return True
     return False
+
+
+def _starts_with_lowercase_continuation(line: str, next_pos: int) -> bool:
+    """Return ``True`` if text at *next_pos* starts with a lowercase letter."""
+    idx = next_pos
+    while idx < len(line) and line[idx] in "\"'“‘([":
+        idx += 1
+    return idx < len(line) and line[idx].islower()
 
 
 def _split_continuous_line(line: str, min_fragment_words: int = 7) -> list[tuple[int, int]]:
@@ -113,6 +144,10 @@ def _split_continuous_line(line: str, min_fragment_words: int = 7) -> list[tuple
     for match in _TERMINAL_SPLIT_RE.finditer(line):
         punct = match.group(1)
         if _is_abbreviation_before(line, match.start(1), punct):
+            continue
+        # A single period followed by a lowercase word (e.g. "2 p.m. near..." or stray
+        # mid-sentence period before a lowercase continuation) is not a sentence boundary.
+        if punct.startswith(".") and _starts_with_lowercase_continuation(line, match.end(2)):
             continue
         seg_end = match.end(1)
         # Trim leading horizontal whitespace on segment

@@ -75,6 +75,7 @@ _DEFAULTS: dict[str, Any] = {
     "save_history": False,
     "history_path": os.path.expanduser("~/Documents/TuxVox"),
     "diagnostic_logs": False,
+    "session_log_expanded": None,  # None = auto (open when Local AI ON, collapsed when OFF)
     # Inline Mode & background keys
     "inline_mode": False,
     "global_hotkey": "ctrl+shift+l",

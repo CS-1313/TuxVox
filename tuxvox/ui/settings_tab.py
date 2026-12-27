@@ -502,7 +502,7 @@ class SettingsTab(Gtk.Box):
         )
         self._ai_master_switch = Adw.SwitchRow(
             title="Enable Local AI Cleaning (Experimental)",
-            subtitle="Unlocks AI Engines, AI Inspector terminal, Broom proofreading, and Auto-Groom.",
+            subtitle="Unlocks AI Engines, Broom proofreading, Custom Prompts, and Auto-Groom.",
         )
         self._ai_master_switch.set_active(bool(self._config.get("ai_cleaning_enabled")))
         self._ai_master_switch.connect("notify::active", self._on_ai_master_toggled)

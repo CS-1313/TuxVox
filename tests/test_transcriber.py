@@ -356,6 +356,42 @@ class TestPunctuationStripping:
         )
         assert out == "Awesome!"
 
+    def test_catchwords_prevent_double_punctuation_and_preserve_emoji_spacing(self):
+        from tuxvox.transcriber import Transcriber
+
+        cws = [
+            {"phrase": "question mark", "replacement": "?", "enabled": True},
+            {"phrase": "exclamation point", "replacement": "!", "enabled": True},
+            {"phrase": "smiley face", "replacement": "🙂", "enabled": True},
+        ]
+
+        assert (
+            Transcriber.apply_postprocessing(
+                "How have you been, question mark", [], True, True, cws
+            )
+            == "How have you been?"
+        )
+        assert (
+            Transcriber.apply_postprocessing(
+                "How are you doing? question mark", [], True, True, cws
+            )
+            == "How are you doing?"
+        )
+        assert (
+            Transcriber.apply_postprocessing("Great job. exclamation point", [], True, True, cws)
+            == "Great job!"
+        )
+        # Non-punctuation emoji Catchword must preserve natural preceding comma + space!
+        assert (
+            Transcriber.apply_postprocessing("How have you been, smiley face", [], True, True, cws)
+            == "How have you been, 🙂"
+        )
+        # Pure-punctuation Catchword after an emoji must NOT eat the emoji!
+        assert (
+            Transcriber.apply_postprocessing("Great 🙂 exclamation point", [], True, True, cws)
+            == "Great 🙂!"
+        )
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Audio helpers & Speech Memory Lifecycle tests

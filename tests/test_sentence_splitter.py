@@ -72,3 +72,28 @@ class TestSmartSentenceSplitter:
         assert len(segs) == 2
         rebuilt = reconstruct_text(text, segs, {0: "FIXED ONE.", 1: "FIXED TWO."})
         assert rebuilt == "  FIXED ONE.\n\n  FIXED TWO.\n"
+
+    def test_protects_time_markers_dotted_abbreviations_ellipses_and_lowercase_continuations(self):
+        # "2 p.m." / "9 A.M." / "U.K." / "e.g." / "i.e." / ellipses must not split mid-sentence
+        s1 = "I'll meet you at 2 p.m. near the north entrance of the park after lunch."
+        assert [s.text for s in split_sentences_smart(s1, min_fragment_words=1)] == [s1]
+
+        s2 = (
+            "The conference begins at 9 A.M. sharp in the U.K. branch office, "
+            "e.g. Room 4B, i.e. the main hall... please arrive early."
+        )
+        assert [s.text for s in split_sentences_smart(s2, min_fragment_words=1)] == [s2]
+
+        # Even a stray period before a lowercase continuation must not trigger a false split
+        s3 = "We grabbed coffee at 3 P.M. and walked over to the bookstore."
+        assert [s.text for s in split_sentences_smart(s3, min_fragment_words=1)] == [s3]
+
+        # Genuine two-sentence input with a time marker in sentence 1 still splits cleanly
+        two = (
+            "I'll meet you at 2 p.m. near the north entrance of the big park. "
+            "After that we can walk over to the coffee shop on Main Street."
+        )
+        segs = split_sentences_smart(two)
+        assert len(segs) == 2
+        assert segs[0].text == "I'll meet you at 2 p.m. near the north entrance of the big park."
+        assert segs[1].text == "After that we can walk over to the coffee shop on Main Street."
